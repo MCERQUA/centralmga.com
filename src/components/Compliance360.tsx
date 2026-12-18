@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { HomeHeader } from '@/components/home/HomeHeader'
 import { HomeFooter } from '@/components/home/HomeFooter'
 import { Compliance360Saved } from '@/components/Compliance360Saved'
+import { Compliance360Stage2 } from '@/components/Compliance360Stage2'
 import {
   DEFAULT_TEMPLATE, ENDORSEMENTS, LINES, TEMPLATE_KEY, emptyCoi, evaluate, parseTemplate,
   type CoiInput, type EndorsementKey, type LineKey, type Template,
@@ -74,6 +75,21 @@ export function Compliance360() {
         <p className="kicker">Compliance360</p>
         <h1 className="mg-h1s">Compliance360: check subcontractor insurance against your requirements.</h1>
         <p className="mg-sub">Compliance360 is a subcontractor insurance checker. Set the requirements once, type in what the certificate of insurance shows, and get a pass or fail for each line. Your template is remembered in this browser only. Certificate details are kept only if you choose to save a subcontractor, and then only in this browser. Nothing you enter is uploaded or sent anywhere.</p>
+
+        <section className={s.card} aria-labelledby="sc-who">
+          <h2 id="sc-who">Open to any contractor, insured with us or not</h2>
+          <p className={s.copy}>Compliance360 is not limited to contractors insured through our agency. You can check any contractor or subcontractor, whoever wrote their insurance. Every check has two stages, and you can stop after Stage 1 or go on to Stage 2.</p>
+          <ul className={s.stages}>
+            <li><b>Stage 1: COI check</b>Check the certificate of insurance only: which policies it shows, the limits, the dates and the endorsements listed. <a href="#stage-1">Go to Stage 1</a></li>
+            <li><b>Stage 2: full policy review</b>Read the full policy and its endorsements for exclusions that a certificate does not show. <a href="#stage-2">Go to Stage 2</a></li>
+          </ul>
+        </section>
+
+        <div className={s.stagehead} id="stage-1">
+          <p className="kicker">Stage 1</p>
+          <h2>Stage 1: certificate of insurance (COI) check</h2>
+          <p className={s.hint}>Steps 1 to 3 below make up Stage 1. It compares what the certificate shows with your requirements. It does not read the policy.</p>
+        </div>
 
         <section className={s.card} aria-labelledby="sc-tpl">
           <h2 id="sc-tpl">1. Your requirements</h2>
@@ -193,12 +209,14 @@ export function Compliance360() {
                 ))}
               </ul>
               <button type="button" className={s.ghost} onClick={copy}>{copied ? 'Copied' : 'Copy the result as text'}</button>
-              <p className={s.hint}>This is a screening aid for comparing numbers. It does not read policy wording, and a pass is not a coverage opinion. Confirm anything important with the policy and the insurer. Today&rsquo;s date is taken from this device&rsquo;s clock{today ? ` (${today.toLocaleDateString('en-US')})` : ''}.</p>
+              <p className={s.hint}>This is a screening aid for comparing numbers. It does not read policy wording, and a pass is not a coverage opinion. Stage 2 below is where the policy wording gets read. Confirm anything important with the policy and the insurer. Today&rsquo;s date is taken from this device&rsquo;s clock{today ? ` (${today.toLocaleDateString('en-US')})` : ''}.</p>
             </>
           )}
         </section>
 
         <Compliance360Saved tpl={tpl} coi={coi} overall={result?.overall ?? 'empty'} today={today} onOpen={setCoi} />
+
+        <Compliance360Stage2 />
 
         <section className={s.card} aria-labelledby="sc-rm">
           <h2 id="sc-rm">Risk management for subcontractors</h2>

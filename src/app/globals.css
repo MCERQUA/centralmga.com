@@ -252,3 +252,7 @@ textarea.q-input { resize: vertical; }
 .pfd-nf p { margin: 6px 0 0; font-size: 13px; word-break: break-word; }
 [data-prefilled] { box-shadow: inset 4px 0 0 var(--focus), 0 0 0 1px var(--focus); background-color: #eaf1ff; }
 label[data-prefilled] { box-shadow: none; border-left: 4px solid var(--focus); padding-left: 6px; }
+.mg .mg-carriers { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; border: 0; background: none; }
+.mg .mg-carriers li, .mg .mg-carriers li:first-child { border: 2px solid var(--ink); background: var(--card); padding: 18px 20px; }
+.mg .mg-carriers h3 { margin: 0; }
+.mg .mg-carriers h3::before { margin-bottom: 10px; }

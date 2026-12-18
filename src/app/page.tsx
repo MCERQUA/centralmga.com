@@ -4,6 +4,7 @@ import { HowItWorks } from '@/components/home/HowItWorks'
 import { WhatWeDo } from '@/components/home/WhatWeDo'
 import { ExcessSurplus } from '@/components/home/ExcessSurplus'
 import { Surety } from '@/components/home/Surety'
+import { Carriers } from '@/components/home/Carriers'
 import { SubmitRisk } from '@/components/home/SubmitRisk'
 import { Faq, FAQ } from '@/components/home/Faq'
 import { HomeFooter } from '@/components/home/HomeFooter'
@@ -33,6 +34,7 @@ export default function Home() {
         <WhatWeDo />
         <ExcessSurplus />
         <Surety />
+        <Carriers />
         <SubmitRisk />
         <Faq />
       </main>
