@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { AcordPane } from '@/components/AcordPane'
+import { AgencyFields } from '@/components/AgencyFields'
+import { AGENCY_KEYS, firstPerson, loadShared, saveShared } from '@/lib/shared'
 import { computeItems131, widgets131 } from '@/lib/overlay131'
 import { LEADS_WEBHOOK_URL, NETLIFY_FALLBACK, ROUTES, SITE, type RouteKey } from '@/lib/config'
 import {
@@ -24,9 +26,17 @@ export function Acord131App() {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const loaded = useRef(false)
+  const dirty = useRef(false)   // only user edits are written to the cross-app store
 
   useEffect(() => {
-    try { const s = sessionStorage.getItem(STORAGE_131); if (s) setV(JSON.parse(s).v ?? {}) } catch { /* ignore */ }
+    let base: Flat = {}
+    try { const s = sessionStorage.getItem(STORAGE_131); if (s) base = JSON.parse(s).v ?? {} } catch { /* ignore */ }
+    // Carry-over from the other apps (editable, never overwrites an answer already here): agency information and the owner / officer named on the 130.
+    const sh = loadShared(), seed: Flat = {}
+    for (const k of AGENCY_KEYS) if (!(base[k] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[k] = sh.agency[k]
+    const p = firstPerson(sh)
+    if (p && !(base.name ?? '').trim()) seed.name = p.name
+    setV({ ...base, ...seed })
     loaded.current = true
   }, [])
   useEffect(() => {
@@ -37,12 +47,16 @@ export function Acord131App() {
     } catch { /* ignore */ }
   }, [v])
 
+  useEffect(() => {
+    if (!dirty.current) return
+    saveShared({ agency: Object.fromEntries(AGENCY_KEYS.map(k => [k, v[k] ?? ''])), contact: { name: (v.name ?? '').trim(), title: '' } })
+  }, [v])
   const errors = useMemo(() => validate131(v), [v])
   const payload = useMemo(() => buildPayload131(v, SITE), [v])
   const items = useMemo(() => computeItems131(payload), [payload])
 
   const set = useCallback((name: string, val: string) => {
-    setStatus('idle')
+    setStatus('idle'); dirty.current = true
     setV(prev => {
       const n = { ...prev, [name]: val }
       if (name === 'umbrella effective date' && (!prev['umbrella expiration date'] || prev['umbrella expiration date'] === oneYearAfter(prev['umbrella effective date'] ?? ''))) n['umbrella expiration date'] = oneYearAfter(val)
@@ -249,6 +263,8 @@ export function Acord131App() {
                 </div>
               ))}
             </section>
+
+            <AgencyFields get={k => v[k] ?? ''} set={set} err={err} touch={touch} />
 
             {status !== 'idle' && <p className={status === 'ok' ? 'q-ok' : 'q-bad'} role="status" data-testid="submit-status">{message}</p>}
             <button type="submit" className="q-btn" disabled={busy}>{busy ? 'Sending...' : 'Request my umbrella quote'}</button>

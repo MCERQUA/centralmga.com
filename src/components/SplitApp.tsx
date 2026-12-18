@@ -11,10 +11,16 @@ import { PdfDrop, type DropOutcome } from '@/components/PdfDrop'
 import { prefill125, isAcord125Family } from '@/lib/prefill125'
 import { markPrefilled, unmarkOnEdit } from '@/lib/prefillMarks'
 import type { PdfRead } from '@/lib/pdfRead'
+import { AgencyFields } from '@/components/AgencyFields'
+import { AGENCY_KEYS, firstPerson, loadShared, saveShared, splitName } from '@/lib/shared'
 
 type Flat = Record<string, string>
 const CONNECTED = LEADS_WEBHOOK_URL !== ''
 const TRADES = ['General Contractor', 'Remodeling / Handyman', 'Roofing', 'Spray Foam / Insulation', 'Concrete / Masonry', 'Carpentry / Framing', 'Drywall / Painting', 'Electrical', 'Plumbing', 'HVAC', 'Flooring / Tile', 'Excavation / Grading', 'Landscaping', 'Specialty Trade', 'Other']
+
+// Agency information posts as _info_agency* (the mapper skips _info_); the property filter must not drop it.
+const AGENCY_INFO = (info: Record<string, string>) => Object.fromEntries(AGENCY_KEYS.filter(k => (info[k] ?? '').trim() !== '').map(k => [k, info[k]]))
+const infoFilter = (info: Record<string, string>) => ({ ...propertyFilter(info), ...AGENCY_INFO(info) })
 
 const FORM_CLASSES = {
   form: 'q-form', section: 'q-sec', heading: 'q-h', grid: 'q-grid', label: 'q-label', input: 'q-input', error: 'q-err',
@@ -42,7 +48,15 @@ export function SplitApp({ route }: { route: RouteKey }) {
   useEffect(() => {
     try {
       const s = sessionStorage.getItem(STORAGE_KEY)
-      if (s) { const d = JSON.parse(s) as Flat; extName.current = lastName.current = d.businessName ?? ''; setRestore(r => ({ key: r.key + 1, defaults: d })); setVals(d) }
+      const d = (s ? JSON.parse(s) : {}) as Flat
+      // Carry-over from the other apps (editable, never overwrites an answer already here): agency information, and the owner / officer entered on the 130 as the contact.
+      const sh = loadShared(), seed: Flat = {}
+      for (const k of AGENCY_KEYS) if (!(d[`_info_${k}`] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[`_info_${k}`] = sh.agency[k]
+      const p = firstPerson(sh)
+      if (p && !(d.firstName ?? '').trim() && !(d.lastName ?? '').trim()) {
+        const nm = splitName(p.name); seed.firstName = nm.first; seed.lastName = nm.last
+      }
+      if (s || Object.keys(seed).length) { const dd = { ...d, ...seed }; extName.current = lastName.current = dd.businessName ?? ''; setRestore(r => ({ key: r.key + 1, defaults: dd })); setVals(dd) }
     } catch { /* storage unavailable: still works, answers just do not carry */ }
     loaded.current = true
   }, [])
@@ -57,6 +71,10 @@ export function SplitApp({ route }: { route: RouteKey }) {
       }
     }
     if (!loaded.current || noPersist.current) return
+    try {
+      const cur = loadShared(), ag = Object.fromEntries(AGENCY_KEYS.map(k => [k, v[`_info_${k}`] ?? ''])), nm = `${v.firstName ?? ''} ${v.lastName ?? ''}`.trim()
+      if (AGENCY_KEYS.some(k => ag[k] !== (cur.agency[k] ?? '')) || (nm && nm !== cur.contact.name)) saveShared({ agency: ag, ...(nm ? { contact: { name: nm, title: '' } } : {}) })
+    } catch { /* ignore */ }
     try {
       const keep = Object.fromEntries(Object.entries(v).filter(([, x]) => x !== '' && x !== undefined))
       if (Object.keys(keep).length > 1) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(keep)); else sessionStorage.removeItem(STORAGE_KEY)
@@ -160,8 +178,8 @@ export function SplitApp({ route }: { route: RouteKey }) {
             tradeTypeOptions={TRADES}
             defaults={restore.defaults}
             onValues={onValues}
-            extra={api => <PropertySection {...api} />}
-            infoFilter={propertyFilter}
+            extra={api => <><AgencyFields get={k => api.info[k] ?? ''} set={api.setInfo} nameOf={k => `_info_${k}`} idOf={k => `f-_info_${k}`} /><PropertySection {...api} /></>}
+            infoFilter={infoFilter}
             disabled={!CONNECTED}
             disabledMessage="Not connected: your answers are complete and valid, but this build has no leads endpoint, so nothing was sent."
             classes={FORM_CLASSES}

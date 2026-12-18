@@ -4,6 +4,7 @@
 // the literal d.get("...") keys). Where the form collects one value in two inputs (address, policy term, dates), the inputs use internal keys
 // and buildPayload131 joins them into the mapper's single label.
 import { STATES, money, STATE_NAME } from './acord130Spec.ts'
+import { AGENCY_FIELDS } from './shared.ts'
 export { STATES, money, STATE_NAME }
 export type Flat = Record<string, string>
 export const FORM_NAME_131 = 'acord131'
@@ -63,6 +64,7 @@ export const K_EXCLUDED = 'has any product, work, accident or location been excl
 export const K_OCC = 'is the underlying GL occurrence or claims made'
 
 export const MAXLEN: Record<string, number> = {
+  ...Object.fromEntries(AGENCY_FIELDS.map(f => [f.key, f.max])),
   'legal entity name': 60, [INTERNAL.street]: 50, [INTERNAL.city]: 30, [INTERNAL.zip]: 10, name: 60, email: 72, phone: 24,
   'description of operations': 200, 'names and locations of any subsidiary companies': 120,
   'number of employees': 8, 'describe the typical jobs you perform': 400, 'describe the product liability loss': 300, [K_CLAIMS]: 400,
@@ -88,7 +90,7 @@ export function allKeys131(): string[] {
     'underlying employers liability carrier and policy number', 'underlying employers liability policy term',
     'underlying employers liability each accident limit', 'underlying employers liability disease each employee limit',
     K_CLAIMS, 'describe the product liability loss', 'watercraft owned - number, length and horsepower', ...YN_131.map(q => q.key),
-    'form_name', 'source',
+    ...AGENCY_FIELDS.map(f => f.key as string), 'form_name', 'source',
   ]
   return [...new Set(out)]
 }
@@ -114,6 +116,8 @@ export function validate131(v: Flat): Record<string, string> {
   need('name', 'Who should we contact about this application?')
   if (need('phone') && digits(v.phone).length < 10) e.phone = 'Enter a phone number with area code.'
   if (need('email') && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email.trim())) e.email = 'Enter a valid email address.'
+  if ((v.agencyEmail ?? '').trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.agencyEmail.trim())) e.agencyEmail = 'Enter a valid email address.'
+  if ((v.agencyPhone ?? '').trim() && digits(v.agencyPhone).length < 10) e.agencyPhone = 'Enter a phone number with area code.'
   need('description of operations'); need('describe the typical jobs you perform')
   for (const k of ['annual payroll', 'annual gross sales', 'foreign gross sales']) needMoney(k)
   if (need('number of employees') && !/^\d+$/.test(v['number of employees'].trim())) e['number of employees'] = 'Whole number.'
@@ -166,6 +170,7 @@ export function buildPayload131(v: Flat, source: string): Record<string, string>
   else if (v[INTERNAL.anyClaims] === 'Yes') put(K_CLAIMS, t(K_CLAIMS))
   if (yes(v, K_PRODUCT_LOSS)) put('describe the product liability loss', t('describe the product liability loss'))
   if (yes(v, K_WATERCRAFT)) put('watercraft owned - number, length and horsepower', t('watercraft owned - number, length and horsepower'))
+  for (const f of AGENCY_FIELDS) put(f.key, t(f.key))   // Agency information (optional; not read by the ACORD 131 mapper today)
   P.form_name = FORM_NAME_131; P.source = source
   return P
 }

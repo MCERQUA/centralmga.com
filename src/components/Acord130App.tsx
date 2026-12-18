@@ -7,6 +7,8 @@ import { PdfDrop, type DropOutcome } from '@/components/PdfDrop'
 import { prefill130, isAcord130 } from '@/lib/prefill130'
 import { markPrefilled, unmarkOnEdit } from '@/lib/prefillMarks'
 import type { PdfRead } from '@/lib/pdfRead'
+import { AgencyFields } from '@/components/AgencyFields'
+import { AGENCY_KEYS, firstPerson, loadShared, saveShared } from '@/lib/shared'
 import { computeItems130, widgets130 } from '@/lib/overlay130'
 import { LEADS_WEBHOOK_URL, NETLIFY_FALLBACK, ROUTES, SITE, type RouteKey } from '@/lib/config'
 import {
@@ -16,6 +18,11 @@ import {
 
 const CONNECTED = LEADS_WEBHOOK_URL !== ''
 const png = (n: number) => `/acord/acord-130-p${String(n).padStart(2, '0')}.png`
+// Site visit contact -> Billing / audit contact and Claims contact (field names are the posted ones; the two flags are UI-only and never posted).
+const SAME_AS: Record<string, Record<string, string>> = {
+  billingSameAsSiteVisit: { inspectionContactName: 'accountingContactName', inspectionContactPhone: 'accountingContactPhone' },
+  claimsSameAsSiteVisit: { inspectionContactName: 'claimsContactName', inspectionContactPhone: 'claimsContactPhone' },
+}
 const NOSTORE = /^(fein|ownerDateOfBirth\d*)$/ // sensitive-ish values are never kept in sessionStorage
 
 export function Acord130App() {
@@ -29,12 +36,20 @@ export function Acord130App() {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const loaded = useRef(false)
+  const dirty = useRef(false)   // true once the visitor has typed here: only then are answers written to the cross-app store
   const leftRef = useRef<HTMLElement>(null)
   const noPersist = useRef(false)   // set by a PDF drop: prefilled answers are never written to storage
   const [marks, setMarks] = useState<string[]>([])
 
   useEffect(() => {
-    try { const s = sessionStorage.getItem(STORAGE_130); if (s) { const d = JSON.parse(s); setV(d.v ?? {}); setCounts(d.counts ?? { owners: 1, classes: 1, prior: 1 }) } } catch { /* ignore */ }
+    let base: Flat = {}, cnt = { owners: 1, classes: 1, prior: 1 }
+    try { const s = sessionStorage.getItem(STORAGE_130); if (s) { const d = JSON.parse(s); base = d.v ?? {}; cnt = d.counts ?? cnt } } catch { /* ignore */ }
+    // Carry-over from the other apps (editable, never overwrites an answer already here): agency information, and the person typed on 125 / 131 as owner / officer 1.
+    const sh = loadShared(), seed: Flat = {}
+    for (const k of AGENCY_KEYS) if (!(base[k] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[k] = sh.agency[k]
+    const p = firstPerson({ ...sh, owners: [] })
+    if (p && !(base.ownerName1 ?? '').trim()) { seed.ownerName1 = p.name; if (!(base.ownerTitleRelationship1 ?? '').trim() && TITLES.includes(p.title)) seed.ownerTitleRelationship1 = p.title }
+    setV({ ...base, ...seed }); setCounts(cnt)
     loaded.current = true
   }, [])
   useEffect(() => {
@@ -45,6 +60,13 @@ export function Acord130App() {
     } catch { /* ignore */ }
   }, [v, counts])
 
+  useEffect(() => {
+    if (!dirty.current) return
+    const owners = Array.from({ length: counts.owners }, (_, i) => { const k = ownerKeys(i + 1); return { name: (v[k.name] ?? '').trim(), title: (v[k.title] ?? '').trim() } })
+    saveShared({ agency: Object.fromEntries(AGENCY_KEYS.map(k => [k, v[k] ?? ''])), owners })
+  }, [v, counts])
+
+  const ownerNames = Array.from({ length: counts.owners }, (_, i) => (v[ownerKeys(i + 1).name] ?? '').trim()).filter((x, i, a) => x && a.indexOf(x) === i)
   const errors = useMemo(() => validate130(v, counts), [v, counts])
   const payload = useMemo(() => buildPayload130(v, counts, SITE), [v, counts])
   const items = useMemo(() => computeItems130(payload), [payload])
@@ -62,7 +84,7 @@ export function Acord130App() {
   }
 
   const set = useCallback((name: string, val: string) => {
-    setStatus('idle')
+    setStatus('idle'); dirty.current = true
     setV(prev => {
       let nv = val
       if (name === 'travelStates') {
@@ -70,6 +92,15 @@ export function Acord130App() {
         nv = parseStates(val).length > MAX_TRAVEL_STATES && parseStates(prev.travelStates ?? '').length >= MAX_TRAVEL_STATES ? (prev.travelStates ?? '') : clampStates(val).text
       }
       const n = { ...prev, [name]: nv }
+      // "Same as site visit contact" boxes: ticking copies the site visit name and phone across and keeps them in step while ticked.
+      // The copies stay editable; typing in a copy unticks its box (the typed value is kept). The tick boxes themselves are not posted.
+      for (const [flag, map] of Object.entries(SAME_AS)) {
+        if (name === flag) { if (val === 'yes') for (const [src, dst] of Object.entries(map)) if ((n[src] ?? '').trim()) n[dst] = n[src] }
+        else if (prev[flag] === 'yes') {
+          if (name in map) n[map[name]] = nv
+          else if (Object.values(map).includes(name)) n[flag] = ''
+        }
+      }
       if (name === 'physicalState' && (!prev.workStates || prev.workStates === prev.physicalState)) n.workStates = val
       if (name === 'desiredEffectiveDate' && (!prev.desiredExpirationDate || prev.desiredExpirationDate === oneYearAfter(prev.desiredEffectiveDate ?? ''))) n.desiredExpirationDate = oneYearAfter(val)
       return n
@@ -284,11 +315,32 @@ export function Acord130App() {
                   {stSel('mailingState', 'Mailing state')}{txt('mailingZip', 'Mailing ZIP code', { req: true })}
                 </div>
               )}
+              <h4 className="q-h4">Site visit contact</h4>
+              {ownerNames.length > 0 && (
+                <div className="q-fld">
+                  <label className="q-label" htmlFor="f-siteVisitFromOwner">Use an owner or officer you listed (optional)</label>
+                  <select id="f-siteVisitFromOwner" className="q-input" value="" onChange={e => { if (e.target.value) set('inspectionContactName', e.target.value.slice(0, MAXLEN.inspectionContactName)) }}>
+                    <option value="">Choose a name to fill in the site visit contact...</option>
+                    {ownerNames.map(nm => <option key={nm} value={nm}>{nm}</option>)}
+                  </select>
+                  <p className="q-help">Fills in the name only. You can still type over it.</p>
+                </div>
+              )}
               <div className="q-grid">
                 {txt('inspectionContactName', 'Who should we call to set up a site visit?', { req: true })}
                 {txt('inspectionContactPhone', 'Their phone', { req: true, type: 'tel' })}
                 {txt('inspectionContactEmail', 'Their email (optional)', { type: 'email' })}
+              </div>
+              <fieldset className="q-checks"><legend className="q-legend">Is the site visit contact also the billing / audit or claims contact? (tick any)</legend>
+                {chk('billingSameAsSiteVisit', 'Billing / audit contact is the same as the site visit contact (copies name and phone)')}
+                {chk('claimsSameAsSiteVisit', 'Claims contact is the same as the site visit contact (copies name and phone)')}
+              </fieldset>
+              <h4 className="q-h4">Billing / audit contact</h4>
+              <div className="q-grid">
                 {txt('accountingContactName', 'Billing / audit contact (optional)')}{txt('accountingContactPhone', 'Their phone (optional)', { type: 'tel' })}
+              </div>
+              <h4 className="q-h4">Claims contact</h4>
+              <div className="q-grid">
                 {txt('claimsContactName', 'Claims contact (optional)')}{txt('claimsContactPhone', 'Their phone (optional)', { type: 'tel' })}
               </div>
             </section>
@@ -346,6 +398,8 @@ export function Acord130App() {
                 : q.key === 'workFromHome' ? <div className="q-detail" style={{ display: 'block' }}>{txt('workFromHomeCount', 'How many employees work from home?', { req: true, fmt: 'digits', ph: '2' })}</div>
                 : undefined))}
             </section>
+
+            <AgencyFields get={k => v[k] ?? ''} set={set} err={err} touch={touch} />
 
             <section className="q-sec"><h3 className="q-h">Privacy notice</h3>
               <div className="q-notice" tabIndex={0} role="region" aria-label="Notice of Information Practices (Privacy), printed on page 4 of the form">{INFO_NOTICE_130}</div>

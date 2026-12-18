@@ -1,6 +1,7 @@
 // ACORD 130 (workers compensation) questionnaire spec: field names, plain-language labels, limits, validation, and the POST payload.
 // Pure data + functions, relative imports only (scripts/gen-forms130.mjs imports this file directly under node).
 // Field names are the camelCase "site form" keys that ~/josh-workspace/skills/acord-forms/scripts/map_acord130.py site_to_intake() reads.
+import { AGENCY_FIELDS } from './shared.ts'
 export type Flat = Record<string, string>
 export const FORM_NAME_130 = 'acord130'
 export const STORAGE_130 = 'cmga-acord130-answers-v1'
@@ -102,6 +103,7 @@ export const MAXLEN: Record<string, number> = {
   streetAddress: 49, city: 50, physicalCounty: 29, zip: 11, mailingAddress: 47, mailingCity: 30, mailingZip: 11, operationsDescription: 142, entityOther: 21,
   inspectionContactName: 35, inspectionContactPhone: 26, accountingContactName: 35, accountingContactPhone: 26, claimsContactName: 35, claimsContactPhone: 26,
   experienceMod: 9, explain: 136, wcCoverageOtherDescription: 11, wcDeductibleOtherDescription: 13, inspectionContactEmail: 44, workFromHomeCount: 6, travelStates: 60,
+  ...Object.fromEntries(AGENCY_FIELDS.map(f => [f.key, f.max])),
 }
 for (let n = 1; n <= MAX_OWNERS; n++) { const k = ownerKeys(n); Object.assign(MAXLEN, { [k.name]: 23, [k.title]: 12, [k.pct]: 5, [k.duties]: 29, [k.cls]: 11, [k.pay]: 15, [k.dob]: 10 }) }
 for (let n = 1; n <= MAX_CLASSES; n++) { const k = classKeys(n); Object.assign(MAXLEN, { [k.code]: 11, [k.duties]: 42, [k.ft]: 5, [k.pt]: 5, [k.pay]: 15 }) }
@@ -112,6 +114,7 @@ export const TOP_KEYS = [
   'operationsDescription', 'streetAddress', 'city', 'physicalCounty', 'physicalState', 'zip', 'mailingSameAsPhysical', 'mailingAddress', 'mailingCity', 'mailingState', 'mailingZip',
   'desiredEffectiveDate', 'desiredExpirationDate', 'workStates', 'elEachAccident', 'elDiseasePolicy', 'elDiseaseEachEmployee', ...COVER_130.map(c => c.name),
   'experienceMod', 'inspectionContactName', 'inspectionContactPhone', 'inspectionContactEmail', 'accountingContactName', 'accountingContactPhone', 'claimsContactName', 'claimsContactPhone',
+  ...AGENCY_FIELDS.map(f => f.key as string), // Agency information section (optional; not read by map_acord130.py today)
 ]
 /** Every key a submission can carry (posted for Netlify form detection in public/__forms.html). */
 export function allKeys130(): string[] {
@@ -174,6 +177,8 @@ export function validate130(v: Flat, c: Counts): Record<string, string> {
   if ((v.inspectionContactEmail ?? '').trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.inspectionContactEmail.trim())) e.inspectionContactEmail = 'Enter a valid email address.'
   for (const [box, d] of Object.entries(OTHER_DESC_130)) if (v[box] === 'yes') need(d, 'Name it in a word or two (box fits ' + MAXLEN[d] + ' characters).')
   if (need('inspectionContactPhone') && digits(v.inspectionContactPhone).length < 10) e.inspectionContactPhone = 'Enter a phone number with area code.'
+  if ((v.agencyEmail ?? '').trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.agencyEmail.trim())) e.agencyEmail = 'Enter a valid email address.'
+  if ((v.agencyPhone ?? '').trim() && digits(v.agencyPhone).length < 10) e.agencyPhone = 'Enter a phone number with area code.'
   for (const k of ['accountingContactPhone', 'claimsContactPhone']) if ((v[k] ?? '').trim() && digits(v[k]).length < 10) e[k] = 'Enter a phone number with area code.'
   // owners / officers
   for (let n = 1; n <= c.owners; n++) {
