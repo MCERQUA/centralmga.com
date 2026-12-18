@@ -1,7 +1,8 @@
 import map from '@/data/acord-map.json'
+import { oneYearAfter } from '@/lib/quote/quoteSpec'
 
 export type Widget = { page: number; rect: number[]; ft: string }
-export type Item = { pdf: string; page: number; rect: number[]; text?: string; check?: boolean; pending?: boolean }
+export type Item = { pdf: string; page: number; rect: number[]; text?: string; check?: boolean; pending?: boolean; edited?: boolean }
 type Eff = { text: Record<string, string>; check: Record<string, string> }
 const M = map as unknown as {
   composites: Record<string, { tpl: string; from: string[] }>
@@ -24,7 +25,9 @@ export function widgetsFor(field: string): Item[] {
 }
 
 /** Overlay items for the current answers: exactly what the real mapper writes for each answered field (probed, see scripts/probe_map.py). */
-export function computeItems(v: Record<string, string>): Item[] {
+export function computeItems(v0: Record<string, string>): Item[] {
+  // The end date is not typed on these forms: Send fills it as one year after the start date (QuoteForm), so the preview and the saved PDF show it too.
+  const v = !(v0.desiredExpirationDate ?? '').trim() && (v0.desiredEffectiveDate ?? '').trim() ? { ...v0, desiredExpirationDate: oneYearAfter(v0.desiredEffectiveDate) } : v0
   const pend = new Set<string>()
   const text: Record<string, string> = {}, check: Record<string, boolean> = {}
   const apply = (e: Eff) => { for (const [k, x] of Object.entries(e.text)) text[k] = x; for (const k of Object.keys(e.check)) check[k] = true }

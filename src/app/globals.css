@@ -126,6 +126,14 @@ textarea.q-input { resize: vertical; }
 .q-notice { max-height: 9em; overflow: auto; border: 1.5px solid var(--rule); background: #fff; padding: 8px 10px; font-size: 11.5px; line-height: 1.35; color: var(--soft); }
 .q-notice-tick { align-items: flex-start; }
 .q-notice-tick input { margin-top: 3px; }
+.ov .editable { pointer-events: auto; cursor: text; }
+.ov .editable:hover { outline: 1px dashed var(--rust); outline-offset: -1px; }
+.ink.date { font-family: Helvetica, Arial, sans-serif; letter-spacing: 0; }
+.ink.edited { background: rgba(255, 236, 140, .55); }
+.ink.sel, .ov .ink.sel:hover { outline: 2px solid var(--rust); outline-offset: -1px; background: rgba(255, 236, 140, .75); }
+.editbar { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 40px; margin: 0 0 10px; padding: 6px 0; background: var(--paper); }
+.editbar .q-input { flex: 1 1 200px; min-width: 0; font-size: 16px; }
+.editbar .fine { margin: 0; }
 .ink.chk.pending { outline: 1px dotted var(--oxblood); outline-offset: -1px; }
 
 .savebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }

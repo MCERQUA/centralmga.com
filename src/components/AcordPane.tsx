@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { PNG_PATTERN } from '@/lib/config'
 import { widgetsFor, type Item } from '@/lib/overlay'
 import { savePdf } from '@/lib/savePdf'
+import { checkPt, drawRect, isMulti, isPolicyDate, textPt } from '@/lib/pdfStyle'
 
 const PW = 612, PH = 792
 
@@ -18,13 +19,29 @@ export function AcordPane(props: {
   widgetsOf?: (field: string) => Item[]   // focus highlight source (default: 125/126/140 rules)
   totalPages?: number                      // pages in the source PDF (default 11)
 }) {
-  const { pages, page, onPage, items, focusField } = props
+  const { pages, page, onPage, focusField } = props
+  // Live editing: tap a filled-in box on the preview, type in the edit bar. An edit is kept with the text it was made against; if the answer on the
+  // left changes afterwards, the left wins (edit dropped). Edited text is what the preview shows and what Save writes into the PDF.
+  const [edits, setEdits] = useState<Record<string, { base: string; text: string }>>({})
+  const [sel, setSel] = useState('')
+  const editRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
+  const ekey = (i: Item) => `${i.pdf}|${i.page}|${i.rect.join(',')}`
+  const items = useMemo<Item[]>(() => props.items.map(i => {
+    const e = i.check ? undefined : edits[ekey(i)]
+    return e && e.base === (i.text ?? '') ? { ...i, text: e.text, pending: false, edited: true } : i
+  }), [props.items, edits])
+  const baseOf = (k: string) => props.items.find(i => ekey(i) === k)
+  const selItem = sel ? items.find(i => ekey(i) === sel) : undefined
+  useEffect(() => { if (sel && !selItem) setSel('') }, [sel, selItem])
+  useEffect(() => { if (sel) editRef.current?.focus() }, [sel])
+  const setText = (k: string, text: string) => { const b = baseOf(k); if (b) setEdits(d => ({ ...d, [k]: { base: b.text ?? '', text } })) }
+  const undo = (k: string) => setEdits(d => { const n = { ...d }; delete n[k]; return n })
   const png = props.png ?? PNG_PATTERN, widgetsOf = props.widgetsOf ?? widgetsFor, totalPages = props.totalPages ?? 11
   const wrap = useRef<HTMLDivElement>(null)
   const [w, setW] = useState(560)
   const [err, setErr] = useState('')
   const [saving, setSaving] = useState<'' | 'busy' | 'ok' | 'bad'>('')
-  useEffect(() => { setErr('') }, [page])
+  useEffect(() => { setErr(''); setSel('') }, [page])
 
   useEffect(() => {
     const el = wrap.current; if (!el) return
@@ -68,18 +85,28 @@ export function AcordPane(props: {
           {saving === 'ok' ? 'Saved to your downloads.' : saving === 'bad' ? 'Could not build the PDF in this browser.' : 'Built in your browser. Nothing is uploaded or sent.'}
         </span>
       </div>
+      <div className="editbar" data-testid="edit-bar">
+        {selItem ? (() => { const k0 = ekey(selItem); const multi = isMulti(selItem); const common = { ref: editRef as never, value: selItem.text ?? '', 'aria-label': 'Edit the selected box on the form', className: 'q-input', 'data-testid': 'edit-input', onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setText(k0, e.target.value) }
+          return <>
+            {multi ? <textarea {...common} rows={3} /> : <input {...common} type="text" onKeyDown={e => { if (e.key === 'Enter') setSel('') }} />}
+            <button type="button" className="q-btn" onClick={() => setSel('')}>Done</button>
+            {selItem.edited && <button type="button" className="q-btn alt" onClick={() => { undo(k0) }}>Undo my edit</button>}
+          </> })() : <span className="fine">Tap any filled-in box on the form below to edit it. Your edits are used in the saved PDF.</span>}
+      </div>
       <div className="sheet" ref={wrap}>
         <div className="paper" style={{ width: w, height: Math.round(w * PH / PW) }}>
           <img src={png(page)} alt={`ACORD form page ${page}`} width={w} height={Math.round(w * PH / PW)} data-testid="page-img" onError={() => setErr(`page image ${page} missing`)} />
           {err && <div className="loading bad">Could not load the page: {err}</div>}
-          <div className="ov" aria-hidden>
+          <div className="ov">
             {focusW.map((i, n) => <div key={`f${n}`} className="hl" style={box(i.rect, k)} />)}
             {here.map((i, n) => {
-              const b = box(i.rect, k); const hpt = i.rect[3] - i.rect[1], wpt = i.rect[2] - i.rect[0]
-              if (i.check) return <div key={`${i.pdf}${n}`} className={`ink chk${i.pending ? ' pending' : ''}`} style={{ ...b, fontSize: Math.max(8, Math.min(hpt, wpt) * 0.95 * k) }} data-pdf={i.pdf}>X</div>
-              const multi = hpt > 20
-              const fs = multi ? 7.2 : Math.max(5, Math.min(hpt * 0.72, (wpt / Math.max(1, (i.text ?? '').length)) * 1.9, 10))
-              return <div key={`${i.pdf}${n}`} className={`ink${multi ? ' multi' : ''}${i.pending ? ' pending' : ''}`} style={{ ...b, fontSize: fs * k }} data-pdf={i.pdf}>{i.text}</div>
+              const b = box(i.check ? i.rect : drawRect(i), k)
+              if (i.check) return <div key={`${i.pdf}${n}`} className={`ink chk${i.pending ? ' pending' : ''}`} style={{ ...b, fontSize: Math.max(8, checkPt(i) * k) }} data-pdf={i.pdf}>X</div>
+              const multi = isMulti(i), key = ekey(i)
+              return <div key={`${i.pdf}${n}`} role="button" tabIndex={0} aria-label={`Edit this box on the form: ${i.text || 'empty'}`}
+                className={`ink editable${multi ? ' multi' : ''}${isPolicyDate(i.pdf) ? ' date' : ''}${i.pending ? ' pending' : ''}${i.edited ? ' edited' : ''}${key === sel ? ' sel' : ''}`}
+                style={{ ...b, fontSize: textPt(i) * k }} data-pdf={i.pdf} data-testid="ink-edit"
+                onClick={() => setSel(key)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSel(key) } }}>{i.text}</div>
             })}
           </div>
         </div>

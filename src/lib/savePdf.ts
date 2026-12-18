@@ -2,6 +2,7 @@
 // typed answers over it (same rects/sizes as the on-screen preview), encoded as JPEG and wrapped in a hand-built PDF. An invisible text layer
 // carries the same answers so the saved file is searchable / copyable. Signature, signed date and policy number are never drawn (they are not in the items).
 export type SaveItem = { pdf: string; page: number; rect: number[]; text?: string; check?: boolean }
+import { checkPt, textPt, isMulti } from './pdfStyle'
 const PW = 612, PH = 792
 
 const loadImg = (src: string) => new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error(`page image failed: ${src}`)); i.src = src })
@@ -9,10 +10,6 @@ const latin1 = (s: string) => s.replace(/[^\x20-\x7e\xa0-\xff]/g, '?')
 const esc = (s: string) => latin1(s).replace(/([\\()])/g, '\\$1')
 const bytes = (s: string) => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u }
 
-function fontSize(i: SaveItem) {
-  const hpt = i.rect[3] - i.rect[1], wpt = i.rect[2] - i.rect[0]
-  return hpt > 20 ? 7.2 : Math.max(5, Math.min(hpt * 0.72, (wpt / Math.max(1, (i.text ?? '').length)) * 1.9, 10))
-}
 function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number) {
   const lines: string[] = []; let cur = ''
   for (const w of text.split(/\s+/)) { const t = cur ? `${cur} ${w}` : w; if (cur && ctx.measureText(t).width > maxW) { lines.push(cur); cur = w } else cur = t }
@@ -38,11 +35,11 @@ export async function buildCompletedPdf(pages: number[], png: (n: number) => str
     for (const it of items.filter(x => x.page === n)) {
       const [x0, y0, x1, y1] = it.rect; const left = x0 * k, top = (PH - y1) * k, w = (x1 - x0) * k, h = (y1 - y0) * k
       if (it.check) {
-        ctx.font = `bold ${Math.max(8, Math.min(h, w) * 0.95 * k)}px Helvetica, Arial, sans-serif`; ctx.textAlign = 'center'; ctx.fillText('X', left + w / 2, top + h / 2); continue
+        ctx.font = `bold ${Math.max(8, checkPt(it) * k)}px Helvetica, Arial, sans-serif`; ctx.textAlign = 'center'; ctx.fillText('X', left + w / 2, top + h / 2); continue
       }
       const t = (it.text ?? '').trim(); if (!t) continue
-      const fs = fontSize(it); ctx.font = `${fs * k}px Helvetica, Arial, sans-serif`; ctx.textAlign = 'left'
-      if (y1 - y0 > 20) { wrap(ctx, t, w).slice(0, Math.floor(h / (fs * 1.15 * k))).forEach((ln, j) => ctx.fillText(ln, left + 2 * k, top + (fs * 0.7 + j * fs * 1.15) * k)) }
+      const fs = textPt(it); ctx.font = `${fs * k}px Helvetica, Arial, sans-serif`; ctx.textAlign = 'left'
+      if (isMulti(it)) { wrap(ctx, t, w).slice(0, Math.floor(h / (fs * 1.15 * k))).forEach((ln, j) => ctx.fillText(ln, left + 2 * k, top + (fs * 0.7 + j * fs * 1.15) * k)) }
       else ctx.fillText(t, left + 2 * k, top + h / 2)
       invisible += `BT 3 Tr /F1 ${fs.toFixed(2)} Tf ${(x0 + 2).toFixed(2)} ${(y0 + 2).toFixed(2)} Td (${esc(t)}) Tj ET\n`
     }
