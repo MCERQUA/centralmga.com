@@ -18,6 +18,7 @@ export function AcordPane(props: {
   png?: (n: number) => string          // page picture url (default: 125/126/140 set)
   widgetsOf?: (field: string) => Item[]   // focus highlight source (default: 125/126/140 rules)
   totalPages?: number                      // pages in the source PDF (default 11)
+  extra?: (page: number) => React.ReactNode  // optional controls shown above the page picture (ACORD 130 page 3 Yes/No taps)
 }) {
   const { pages, page, onPage, focusField } = props
   // Live editing: tap a filled-in box on the preview, type in the edit bar. An edit is kept with the text it was made against; if the answer on the
@@ -93,6 +94,7 @@ export function AcordPane(props: {
             {selItem.edited && <button type="button" className="q-btn alt" onClick={() => { undo(k0) }}>Undo my edit</button>}
           </> })() : <span className="fine">Tap any filled-in box on the form below to edit it. Your edits are used in the saved PDF.</span>}
       </div>
+      {props.extra?.(page)}
       <div className="sheet" ref={wrap}>
         <div className="paper" style={{ width: w, height: Math.round(w * PH / PW) }}>
           <img src={png(page)} alt={`ACORD form page ${page}`} width={w} height={Math.round(w * PH / PW)} data-testid="page-img" onError={() => setErr(`page image ${page} missing`)} />

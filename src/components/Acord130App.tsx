@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { AcordPane } from '@/components/AcordPane'
+import { Page3YesNo } from '@/components/Page3YesNo'
 import { PdfDrop, type DropOutcome } from '@/components/PdfDrop'
 import { prefill130, isAcord130 } from '@/lib/prefill130'
 import { markPrefilled, unmarkOnEdit } from '@/lib/prefillMarks'
@@ -412,7 +413,7 @@ export function Acord130App() {
           </form>
         </section>
         <section className="right" id="preview" aria-label="ACORD 130 form pages">
-          <AcordPane pages={[1, 4]} page={page} onPage={setPage} items={items} focusField={focus} title="ACORD 130" png={png} widgetsOf={widgets130} totalPages={4} />
+          <AcordPane pages={[1, 4]} page={page} onPage={setPage} items={items} focusField={focus} title="ACORD 130" png={png} widgetsOf={widgets130} totalPages={4} extra={n => n === 3 ? <Page3YesNo v={v} set={set} touch={touch} /> : null} />
           {hint && <p className="hint" role="status">{hint}</p>}
           <p className="fine">Your typed answers are drawn over the blank form for preview. Signature, signed date, initials and policy numbers are never filled in here, and the agency, carrier and rating blocks stay blank.</p>
           {!hasAnyAnswer(payload) && null}
