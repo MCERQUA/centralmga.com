@@ -9,6 +9,8 @@ import { SubmitRisk } from '@/components/home/SubmitRisk'
 import { Faq, FAQ } from '@/components/home/Faq'
 import { HomeFooter } from '@/components/home/HomeFooter'
 
+export const metadata = { alternates: { canonical: 'https://centralmga.com/' } }
+
 const SCHEMA = [
   {
     '@context': 'https://schema.org',
