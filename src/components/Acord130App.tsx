@@ -2,6 +2,7 @@
 // /acord-130: workers compensation questionnaire (left) + the real ACORD 130 pages with a live overlay (right).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { PolicyUpload } from '@/components/PolicyUpload'
 import { AcordPane } from '@/components/AcordPane'
 import { Page3YesNo } from '@/components/Page3YesNo'
 import { PdfDrop, type DropOutcome } from '@/components/PdfDrop'
@@ -270,6 +271,7 @@ export function Acord130App() {
             <p>Answer in plain language on this side. The matching page of the real ACORD 130 fills in on the right as you type. Fields marked * are needed to complete the application.
               We never ask for signatures, Social Security numbers or policy numbers.</p>
             <PdfDrop formName="ACORD 130" recognise={isAcord130} run={runDrop} />
+            <PolicyUpload route="/acord-130" />
             {!CONNECTED && <aside className="notconn" role="status" data-testid="not-connected"><b>Not connected.</b> This build has no leads endpoint configured, so pressing the button validates your answers but sends nothing.</aside>}
           </div>
           <form name={FORM_NAME_130} method="POST" data-netlify="true" data-netlify-honeypot="bot-field" noValidate onSubmit={submit} className="q-form">

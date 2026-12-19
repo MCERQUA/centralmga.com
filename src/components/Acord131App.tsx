@@ -2,6 +2,7 @@
 // /acord-131: umbrella / excess liability questionnaire (left) + the real ACORD 131 pages with a live overlay (right).
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { PolicyUpload } from '@/components/PolicyUpload'
 import { AcordPane } from '@/components/AcordPane'
 import { AgencyFields } from '@/components/AgencyFields'
 import { AGENCY_KEYS, firstPerson, loadShared, saveShared } from '@/lib/shared'
@@ -164,6 +165,7 @@ export function Acord131App() {
             <h1>ACORD 131: Umbrella / excess liability application</h1>
             <p>Answer in plain language on this side. The matching page of the real ACORD 131 fills in on the right as you type. Fields marked * are needed to complete the application.
               We never ask for signatures, Social Security numbers or policy numbers (insurance company names only).</p>
+            <PolicyUpload route="/acord-131" />
             {!CONNECTED && <aside className="notconn" role="status" data-testid="not-connected"><b>Not connected.</b> This build has no leads endpoint configured, so pressing the button validates your answers but sends nothing.</aside>}
           </div>
           <form name={FORM_NAME_131} method="POST" data-netlify="true" data-netlify-honeypot="bot-field" noValidate onSubmit={submit} className="q-form">

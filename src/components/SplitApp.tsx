@@ -1,6 +1,7 @@
 "use client"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { PolicyUpload } from '@/components/PolicyUpload'
 import { QuoteForm } from '@/components/quote/QuoteForm'
 import { AcordPane } from '@/components/AcordPane'
 import { computeItems, widgetsFor } from '@/lib/overlay'
@@ -160,6 +161,7 @@ export function SplitApp({ route }: { route: RouteKey }) {
               </aside>
             )}
             <PdfDrop formName="ACORD 125/126/140" recognise={isAcord125Family} run={runDrop} />
+            <PolicyUpload route={`/acord-${route}`} />
             {!CONNECTED && (
               <aside className="notconn" role="status" data-testid="not-connected">
                 <b>Not connected.</b> This build has no leads endpoint configured, so pressing the button validates your answers but sends nothing.
