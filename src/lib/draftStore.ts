@@ -4,7 +4,9 @@
 //  - Sensitive answers (FEIN, dates of birth) live in sessionStorage ONLY, keyed by draft: they survive a refresh, never touch disk, are gone when the tab closes.
 //  - Each draft carries its own cross-app "shared" snapshot (agency information, owners, contact) keyed by customer name, so one customer's
 //    answers never pre-fill another customer's application.
-//  - Old sessionStorage drafts AND the old shared store (cmga-shared-v1) are moved over once on the first load after the deploy (ensureMigrated).
+//  - The active draft id is PER TAB (sessionStorage, pin-on-first-read): two tabs can work two customers at once without saving over each other.
+//  - Old sessionStorage drafts AND the old shared store (cmga-shared-v1) are moved over once on the first load after the deploy (ensureMigrated),
+//    and a separate one-time pass (sanitizeStoredSensitive) strips sensitive keys that earlier builds had already written to localStorage.
 //  - Every read and write is wrapped: storage blocked or full never breaks a form.
 export const DRAFT_VERSION = 3
 export const DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000
@@ -21,6 +23,10 @@ const PREFIX = 'cmga-draft-v3:'
 const SENS_PREFIX = 'cmga-draft-v3-sens:'
 const SHARED_LIB_KEY = 'cmga-draft-v3-shared'
 const MIGRATED_FLAG = 'cmga-draft-v3:migrated'
+// Per-tab active draft id (sessionStorage): two tabs on one form keep their own active draft.
+const TAB_PREFIX = 'cmga-draft-v3-tab:'
+// One-time flag for sanitizeStoredSensitive (separate from MIGRATED_FLAG: browsers that already migrated still need the strip).
+const SANITIZED_FLAG = 'cmga-draft-v3:sanitized'
 // Old (v1) sessionStorage keys, moved over once by ensureMigrated().
 const LEGACY_125 = 'cmga-acord-answers-v1'
 const LEGACY_130 = 'cmga-acord130-answers-v1'
@@ -99,6 +105,18 @@ function mergeSensitive(plain: unknown, sens: unknown): unknown {
   }
   return base
 }
+/** Merge `add` under `existing` where the EXISTING envelope wins for keys it already has and `add` only fills the rest (same nesting). */
+function mergeKeepExisting(existing: unknown, add: unknown): unknown {
+  const eIsObj = !!existing && typeof existing === 'object' && !Array.isArray(existing)
+  const aIsObj = !!add && typeof add === 'object' && !Array.isArray(add)
+  if (!eIsObj || !aIsObj) return existing !== undefined && existing !== null ? existing : add
+  const out: Record<string, unknown> = { ...(add as Record<string, unknown>) }
+  for (const [k, val] of Object.entries(existing as Record<string, unknown>)) {
+    if (val && typeof val === 'object' && !Array.isArray(val) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) out[k] = mergeKeepExisting(val, out[k])
+    else out[k] = val
+  }
+  return out
+}
 
 // ----------------------------------------------------------------- title / customer key helpers (per form group)
 function txt(x: unknown): string { return typeof x === 'string' ? x.trim() : '' }
@@ -160,6 +178,30 @@ function writeSharedLib(lib: SharedLib): void {
   try { ls.setItem(SHARED_LIB_KEY, JSON.stringify(lib)) } catch { /* storage full: shared carry-over just is not kept */ }
 }
 
+// ----------------------------------------------------------------- per-tab active draft id (sessionStorage)
+// The GroupStore's single activeId made two tabs save over each other. Each tab now pins its own active draft id in
+// sessionStorage; store.activeId stays as the last-saved fallback for a brand-new tab. sessionStorage blocked = old single-id behavior.
+function readTabId(group: string): string {
+  const ss = storageOf('session')
+  if (!ss) return ''
+  const v = safe(() => ss.getItem(TAB_PREFIX + group))
+  return typeof v === 'string' ? v : ''
+}
+function writeTabId(group: string, id: string): void {
+  const ss = storageOf('session')
+  if (!ss || !id) return
+  safe(() => ss.setItem(TAB_PREFIX + group, id))
+}
+function clearTabId(group: string): void {
+  const ss = storageOf('session')
+  if (!ss) return
+  safe(() => ss.removeItem(TAB_PREFIX + group))
+}
+/** This tab's active draft id: the tab's pin when it has one, otherwise the store-wide last-saved id. */
+function resolveActiveId(group: string, store: GroupStore): string {
+  return readTabId(group) || store.activeId
+}
+
 // ----------------------------------------------------------------- sensitive part (sessionStorage, per draft)
 function sensKey(group: string, id: string): string { return `${SENS_PREFIX}${group}:${id}` }
 function saveSensitive(group: string, id: string, data: unknown, ts: number): void {
@@ -185,6 +227,63 @@ function loadSensitive(group: string, id: string): unknown {
   } catch { return null }
 }
 
+// ----------------------------------------------------------------- one-time strip of sensitive keys already in localStorage
+let sanitizedInMemory = false
+/**
+ * Earlier builds (and the pre-fix legacy move) wrote FEIN / dates of birth straight into localStorage records. This pass runs once,
+ * BEFORE any of the store API does anything, and moves those keys into the draft's sessionStorage envelope: the record keeps its plain
+ * part, sensitive values merge into the EXISTING envelope (a key the envelope already has wins; the stripped values only fill the rest).
+ * It has its OWN once-flag: browsers that already migrated have MIGRATED_FLAG set, so ensureMigrated alone would skip them.
+ * Records with no sensitive keys are not rewritten, and expired records are not dropped here (this is a strip, not a cleanup).
+ * sessionStorage unavailable: the pass waits for a load where it works, so the values are moved rather than destroyed.
+ */
+function sanitizeStoredSensitive(): void {
+  const ls = storageOf('local')
+  const ss = storageOf('session')
+  if (!ls || !ss) return
+  if (safe(() => ls.getItem(SANITIZED_FLAG))) return
+  try {
+    for (const group of Object.values(DRAFT_NAMES)) {
+      const raw = safe(() => ls.getItem(PREFIX + group))
+      if (!raw) continue
+      let s: GroupStore | null = null
+      try { s = JSON.parse(raw) as GroupStore } catch { continue }
+      if (!s || s.v !== DRAFT_VERSION || !Array.isArray(s.drafts)) continue
+      let changed = false
+      for (const rec of s.drafts) {
+        if (!rec || typeof rec.id !== 'string') continue
+        const sens: Record<string, unknown> = {}
+        const plain = splitSensitive(rec.data, sens)
+        if (!Object.keys(sens).length) continue
+        rec.data = plain
+        changed = true
+        mergeIntoSensEnvelope(group, rec.id, sens, typeof rec.updated === 'number' ? rec.updated : Date.now())
+      }
+      if (changed) { try { ls.setItem(PREFIX + group, JSON.stringify(s)) } catch { /* storage full: retried on the next load */ } }
+    }
+    try { ls.setItem(SANITIZED_FLAG, String(Date.now())) } catch { /* ignore: retried on the next load */ }
+  } catch { /* never break a form */ }
+}
+/** Merge stripped keys into a draft's existing sessionStorage envelope (existing keys win), creating the envelope when there is none. */
+function mergeIntoSensEnvelope(group: string, id: string, add: Record<string, unknown>, fallbackTs: number): void {
+  try {
+    const ss = storageOf('session')
+    if (!ss) return
+    const key = sensKey(group, id)
+    let data: unknown = null
+    let ts = fallbackTs
+    const raw = safe(() => ss.getItem(key))
+    if (raw) {
+      try {
+        const e = JSON.parse(raw) as Envelope
+        if (e && e.v === DRAFT_VERSION && typeof e.ts === 'number') { data = e.data; ts = e.ts }
+      } catch { data = null }
+    }
+    const merged = data ? mergeKeepExisting(data, add) : add
+    ss.setItem(key, JSON.stringify({ v: DRAFT_VERSION, ts, data: merged } satisfies Envelope))
+  } catch { /* sessionStorage blocked: the strip pass skips this load entirely */ }
+}
+
 // ----------------------------------------------------------------- one-time migration from the old sessionStorage store
 let migratedInMemory = false
 /**
@@ -192,6 +291,7 @@ let migratedInMemory = false
  * over to the new storage, then remove the old keys. Runs once.
  */
 export function ensureMigrated(): void {
+  if (!sanitizedInMemory) { sanitizedInMemory = true; sanitizeStoredSensitive() }
   if (migratedInMemory) return
   migratedInMemory = true
   try {
@@ -248,7 +348,9 @@ export function ensureMigrated(): void {
     for (const m of moved) {
       const store = readGroup(m.group)
       if (!store.drafts.length) {
-        const rec: DraftRecord = { id: `legacy-${m.group}`, updated: now, title: draftTitle(m.group, m.data), data: m.data, shared: legacyShared ?? undefined, sharedKey: m.key || undefined }
+        // The legacy record may hold FEIN / dates of birth: sensitive keys go to sessionStorage for this draft, the record keeps the plain part only.
+        saveSensitive(m.group, `legacy-${m.group}`, m.data, now)
+        const rec: DraftRecord = { id: `legacy-${m.group}`, updated: now, title: draftTitle(m.group, m.data), data: splitSensitive(m.data, {}), shared: legacyShared ?? undefined, sharedKey: m.key || undefined }
         store.drafts.push(rec)
         store.activeId = rec.id
         writeGroup(m.group, store)
@@ -284,24 +386,31 @@ function hydrateRecord<T>(group: string, rec: DraftRecord): LoadedDraft<T> {
   return { id: rec.id, updated: rec.updated, title: rec.title, data: data as T, shared: resolveShared(rec) }
 }
 
-/** List saved drafts of a form group, newest first (title = business name, updated = last saved, active flag). */
+/** List saved drafts of a form group, newest first (title = business name, updated = last saved, active flag by THIS tab's active draft). */
 export function listDraftMetas(group: string): DraftMeta[] {
   ensureMigrated()
   const store = readGroup(group)
-  return store.drafts.slice().sort((a, b) => b.updated - a.updated).map(d => ({ id: d.id, title: d.title, updated: d.updated, active: d.id === store.activeId }))
+  const activeId = resolveActiveId(group, store)
+  return store.drafts.slice().sort((a, b) => b.updated - a.updated).map(d => ({ id: d.id, title: d.title, updated: d.updated, active: d.id === activeId }))
 }
 
-/** Load the active draft of a form group (localStorage answers + this tab's sessionStorage sensitive answers merged back). */
+/** Load the active draft of a form group for THIS tab (localStorage answers + this tab's sessionStorage sensitive answers merged back).
+ *  Pin-on-first-read: a tab with no pin adopts the store-wide active id and pins it, so later saves here cannot follow another tab's re-point. */
 export function loadActiveDraft<T = unknown>(group: string): LoadedDraft<T> | null {
   ensureMigrated()
   const store = readGroup(group)
-  if (!store.activeId) return null
-  const rec = store.drafts.find(d => d.id === store.activeId)
+  let id = readTabId(group)
+  if (!id) {
+    id = store.activeId
+    if (id) writeTabId(group, id)
+  }
+  if (!id) return null
+  const rec = store.drafts.find(d => d.id === id)
   if (!rec) return null
   return hydrateRecord<T>(group, rec)
 }
 
-/** Load one saved draft and make it the active one. */
+/** Load one saved draft and make it the active one (pinned to THIS tab). */
 export function switchToDraft<T = unknown>(group: string, id: string): LoadedDraft<T> | null {
   ensureMigrated()
   const store = readGroup(group)
@@ -309,16 +418,18 @@ export function switchToDraft<T = unknown>(group: string, id: string): LoadedDra
   if (!rec) return null
   store.activeId = id
   writeGroup(group, store)
+  writeTabId(group, id)
   return hydrateRecord<T>(group, rec)
 }
 
-/** Start a new, blank draft as the active one; every old draft stays untouched. Returns the new draft's id. */
+/** Start a new, blank draft as the active one (pinned to THIS tab); every old draft stays untouched. Returns the new draft's id. */
 export function startNewDraft(group: string): string {
   ensureMigrated()
   const store = readGroup(group)
   const id = newId()
   store.activeId = id
   writeGroup(group, store)
+  writeTabId(group, id)
   return id
 }
 
@@ -329,13 +440,19 @@ export function startNewDraft(group: string): string {
 export function saveActiveDraft(group: string, data: unknown, opts?: { sharedPatch?: Partial<SharedSnapshot> }): { id: string; ts: number; title: string } | null {
   ensureMigrated()
   const store = readGroup(group)
-  const id = store.activeId || newId()
+  // This tab's pin wins; the store-wide id is the fallback for a brand-new tab; a brand-new customer starts a fresh id.
+  // A pin whose record was already removed (another tab sharing the pin completed it) is dead: fall through instead of resurrecting it.
+  let id = readTabId(group)
+  if (id && !store.drafts.some(d => d.id === id)) id = ''
+  if (!id) id = store.activeId || newId()
+  writeTabId(group, id)
   store.activeId = id
   let rec = store.drafts.find(d => d.id === id)
   if (!rec) { rec = { id, updated: 0, title: '', data: null }; store.drafts.push(rec) }
   const now = Date.now()
   const title = draftTitle(group, data)
   const key = draftCustomerKey(group, data)
+  const oldKey = rec.sharedKey
   const plain = splitSensitive(data, {})
   rec.data = plain
   rec.updated = now
@@ -346,23 +463,38 @@ export function saveActiveDraft(group: string, data: unknown, opts?: { sharedPat
   saveSensitive(group, id, data, now)
   if (key) {
     const lib = readSharedLib()
+    // The customer key changed (a rename, or a business name grown one keystroke at a time): carry the old per-customer snapshot
+    // over to the new key first, then drop the old entry once no OTHER draft record still points at it, so prefix spam cleans itself.
+    if (oldKey && oldKey !== key && lib.entries[oldKey]) {
+      lib.entries[key] = { shared: mergeShared(lib.entries[key]?.shared, lib.entries[oldKey].shared), updated: now }
+    }
     const cur = lib.entries[key]?.shared
     const next = mergeShared(cur ?? rec.shared, opts?.sharedPatch ?? null)
-    if (hasShared(next)) { lib.entries[key] = { shared: next, updated: now }; writeSharedLib(lib) }
+    if (hasShared(next)) { lib.entries[key] = { shared: next, updated: now } }
+    if (oldKey && oldKey !== key && lib.entries[oldKey]) {
+      let referenced = false
+      for (const g of Object.values(DRAFT_NAMES)) {
+        if (readGroup(g).drafts.some(d => d.id !== id && d.sharedKey === oldKey)) { referenced = true; break }
+      }
+      if (!referenced) delete lib.entries[oldKey]
+    }
+    if (Object.keys(lib.entries).length) writeSharedLib(lib)
   }
   return ok ? { id, ts: now, title } : null
 }
 
-/** Remove the active draft (its saved record, its sensitive part, and optionally the per-customer shared snapshot). Old drafts of other customers stay. */
+/** Remove THIS tab's active draft (its saved record, its sensitive part, and optionally the per-customer shared snapshot).
+ *  The store-wide active id is blanked only when it pointed at the same draft, so completing a send in one tab cannot clear another tab's draft. */
 export function clearActiveDraft(group: string, opts?: { clearShared?: boolean }): void {
   ensureMigrated()
   const store = readGroup(group)
-  const id = store.activeId
+  const id = resolveActiveId(group, store)
   if (!id) return
   const rec = store.drafts.find(d => d.id === id)
   store.drafts = store.drafts.filter(d => d.id !== id)
-  store.activeId = ''
+  if (store.activeId === id) store.activeId = ''
   writeGroup(group, store)
+  clearTabId(group)
   try { const ss = storageOf('session'); if (ss) ss.removeItem(sensKey(group, id)) } catch { /* ignore */ }
   if (opts?.clearShared && rec?.sharedKey) {
     const lib = readSharedLib()
@@ -386,9 +518,9 @@ export function sharedForCustomer(key: string): SharedSnapshot | null {
   return e ? { ...e.shared } : null
 }
 
-/** The customer key stored on the active draft (so a complete send can clear that customer's shared snapshot). */
+/** The customer key stored on THIS tab's active draft (so a complete send can clear that customer's shared snapshot). */
 export function activeDraftCustomerKey(group: string): string {
   const store = readGroup(group)
-  const rec = store.drafts.find(d => d.id === store.activeId)
+  const rec = store.drafts.find(d => d.id === resolveActiveId(group, store))
   return rec?.sharedKey ?? ''
 }

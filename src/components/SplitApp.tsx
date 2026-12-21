@@ -95,7 +95,9 @@ export function SplitApp({ route }: { route: RouteKey }) {
     } catch { /* ignore */ }
     try {
       const keep = Object.fromEntries(Object.entries(v).filter(([, x]) => x !== '' && x !== undefined))
-      if (Object.keys(keep).length > 1) {
+      // coverageTypes is preset ('General Liability') on every render, so it is not a user answer: it stays out of the count.
+      const answered = Object.keys(keep).filter(k => k !== 'coverageTypes').length
+      if (answered > 0) {
         const nm = `${v.firstName ?? ''} ${v.lastName ?? ''}`.trim()
         const patch: Partial<SharedSnapshot> = { agency: Object.fromEntries(AGENCY_KEYS.map(k => [k, v[`_info_${k}`] ?? ''])), ...(nm ? { contact: { name: nm, title: '' } } : {}) }
         const res = saveActiveDraft(DRAFT_NAMES.acord125, keep, { sharedPatch: patch })
