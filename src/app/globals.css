@@ -283,3 +283,22 @@ label[data-prefilled] { box-shadow: none; border-left: 4px solid var(--focus); p
 .pu { border: 1.5px solid var(--ink); background: #fff; padding: 12px 14px; margin: 14px 0; max-width: 62ch; }
 .pu-t { font-weight: 600; margin: 0 0 4px; color: var(--ink); }
 .pu-form { margin-top: 8px; }
+
+/* saved drafts bar + clear + partial (host mail 131 + 132 + 133) */
+.q-drafts { margin: 10px 0 12px; }
+.q-draft-status { margin: 0 0 6px; font-size: 13px; color: var(--ink); }
+.q-draft-list { border: 1.5px solid var(--rule); background: #fff; padding: 8px 10px; margin: 6px 0 0; font-size: 13px; }
+.q-draft-h { margin: 0 0 4px; font-weight: 600; }
+.q-draft-list ul { margin: 0 0 6px; padding: 0; list-style: none; }
+.q-draft-list li { margin: 2px 0; }
+.q-draft-title { font-weight: 600; }
+.q-draft-time { color: var(--soft); }
+.q-draft-now { color: var(--forest); font-weight: 600; }
+.q-clear { margin: 10px 0 0; }
+.q-linkbtn { background: none; border: 0; padding: 0; font: 600 13px var(--sans); color: var(--forest); text-decoration: underline; cursor: pointer; }
+.q-linkbtn.danger { color: var(--oxblood); }
+.q-clear-confirm { margin: 10px 0 0; padding: 8px 10px; border: 1.5px solid var(--rule); background: #fff; font-size: 13px; }
+.q-partial { margin: 12px 0; padding: 12px 14px; border-left: 5px solid var(--ink); background: #fff; }
+.q-partial p { margin: 0 0 8px; }
+.q-partial .q-btn { margin-right: 8px; }
+.pu-restore { background: #fff; border-left: 5px solid var(--forest); padding: 8px 10px; margin: 8px 0; font-size: 13px; }

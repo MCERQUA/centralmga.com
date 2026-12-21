@@ -10,13 +10,20 @@ import { prefill130, isAcord130 } from '@/lib/prefill130'
 import { markPrefilled, unmarkOnEdit } from '@/lib/prefillMarks'
 import type { PdfRead } from '@/lib/pdfRead'
 import { AgencyFields } from '@/components/AgencyFields'
-import { AGENCY_KEYS, firstPerson, loadShared, saveShared } from '@/lib/shared'
+import { ClearAnswers } from '@/components/ClearAnswers'
+import { DraftBar } from '@/components/DraftBar'
+import { AGENCY_KEYS, clearShared, firstPerson, hydrateShared, loadShared, saveShared, type Shared } from '@/lib/shared'
 import { computeItems130, widgets130 } from '@/lib/overlay130'
 import { LEADS_WEBHOOK_URL, NETLIFY_FALLBACK, ROUTES, SITE, type RouteKey } from '@/lib/config'
 import {
-  FORM_NAME_130, STORAGE_130, STATES, ENTITY_130, TITLES, EL_LIMITS, YN_130, COVER_130, OTHER_DESC_130, INFO_NOTICE_130, INFO_NOTICE_TICK_130, MAX_TRAVEL_STATES, MAXLEN, MAX_OWNERS, MAX_CLASSES, MAX_PRIOR,
-  ownerKeys, classKeys, priorKeys, clampStates, parseStates, validate130, buildPayload130, hasAnyAnswer, isSole, money, fmtFein, oneYearAfter, type Flat,
+  FORM_NAME_130, DRAFT_130, STATES, ENTITY_130, TITLES, EL_LIMITS, YN_130, COVER_130, OTHER_DESC_130, INFO_NOTICE_130, INFO_NOTICE_TICK_130, MAX_TRAVEL_STATES, MAXLEN, MAX_OWNERS, MAX_CLASSES, MAX_PRIOR, STORAGE_130,
+  ownerKeys, classKeys, priorKeys, clampStates, parseStates, validate130, buildPayload130, hasAnyAnswer, isSole, money, fmtFein, oneYearAfter, labelFor130, type Counts, type Flat,
 } from '@/lib/acord130Spec'
+import { PARTIAL_MESSAGE, statusFields, type SubmissionStatus } from '@/lib/partial'
+import {
+  DRAFT_NAMES, activeDraftCustomerKey, clearActiveDraft, clearSharedForCustomer, listDraftMetas, loadActiveDraft,
+  saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta, type SharedSnapshot,
+} from '@/lib/draftStore'
 
 const CONNECTED = LEADS_WEBHOOK_URL !== ''
 const png = (n: number) => `/acord/acord-130-p${String(n).padStart(2, '0')}.png`
@@ -25,7 +32,6 @@ const SAME_AS: Record<string, Record<string, string>> = {
   billingSameAsSiteVisit: { inspectionContactName: 'accountingContactName', inspectionContactPhone: 'accountingContactPhone' },
   claimsSameAsSiteVisit: { inspectionContactName: 'claimsContactName', inspectionContactPhone: 'claimsContactPhone' },
 }
-const NOSTORE = /^(fein|ownerDateOfBirth\d*)$/ // sensitive-ish values are never kept in sessionStorage
 
 export function Acord130App() {
   const [v, setV] = useState<Flat>({})
@@ -37,28 +43,57 @@ export function Acord130App() {
   const [status, setStatus] = useState<'idle' | 'ok' | 'bad'>('idle')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+  const [partialOpen, setPartialOpen] = useState(false)
+  const [drafts, setDrafts] = useState<DraftMeta[]>([])
+  const [savedAt, setSavedAt] = useState<number | null>(null)
   const loaded = useRef(false)
   const dirty = useRef(false)   // true once the visitor has typed here: only then are answers written to the cross-app store
   const leftRef = useRef<HTMLElement>(null)
-  const noPersist = useRef(false)   // set by a PDF drop: prefilled answers are never written to storage
   const [marks, setMarks] = useState<string[]>([])
 
-  useEffect(() => {
-    let base: Flat = {}, cnt = { owners: 1, classes: 1, prior: 1 }
-    try { const s = sessionStorage.getItem(STORAGE_130); if (s) { const d = JSON.parse(s); base = d.v ?? {}; cnt = d.counts ?? cnt } } catch { /* ignore */ }
-    // Carry-over from the other apps (editable, never overwrites an answer already here): agency information, and the person typed on 125 / 131 as owner / officer 1.
+  const fixCnt = (c: unknown): Counts => {
+    const o = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>
+    return { owners: Number(o.owners) || 1, classes: Number(o.classes) || 1, prior: Number(o.prior) || 1 }
+  }
+  const sharedPatchOf = (vv: Flat, cnt: Counts): Partial<SharedSnapshot> => ({
+    agency: Object.fromEntries(AGENCY_KEYS.map(k => [k, vv[k] ?? ''])),
+    owners: Array.from({ length: cnt.owners }, (_, i) => { const k = ownerKeys(i + 1); return { name: (vv[k.name] ?? '').trim(), title: (vv[k.title] ?? '').trim() } }),
+  })
+  // Carry-over from the other apps (editable, never overwrites an answer already here): agency information, and the person typed on 125 / 131 as owner / officer 1.
+  const seededFor = (baseV: Flat): Flat => {
     const sh = loadShared(), seed: Flat = {}
-    for (const k of AGENCY_KEYS) if (!(base[k] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[k] = sh.agency[k]
+    for (const k of AGENCY_KEYS) if (!(baseV[k] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[k] = sh.agency[k]
     const p = firstPerson({ ...sh, owners: [] })
-    if (p && !(base.ownerName1 ?? '').trim()) { seed.ownerName1 = p.name; if (!(base.ownerTitleRelationship1 ?? '').trim() && TITLES.includes(p.title)) seed.ownerTitleRelationship1 = p.title }
-    setV({ ...base, ...seed }); setCounts(cnt)
+    if (p && !(baseV.ownerName1 ?? '').trim()) { seed.ownerName1 = p.name; if (!(baseV.ownerTitleRelationship1 ?? '').trim() && TITLES.includes(p.title)) seed.ownerTitleRelationship1 = p.title }
+    return { ...baseV, ...seed }
+  }
+  useEffect(() => {
+    try {
+      const active = loadActiveDraft<{ v: Flat; counts: Counts }>(DRAFT_130)
+      setDrafts(listDraftMetas(DRAFT_130))
+      hydrateShared(active?.shared ?? null)
+      if (active && active.data && active.data.v && typeof active.data.v === 'object') {
+        const base = seededFor({ ...active.data.v })
+        const cnt = fixCnt(active.data.counts)
+        // Restoring must never overwrite something the visitor has already typed.
+        setV(prev => { const merged = { ...base }; for (const [k, x] of Object.entries(prev)) if ((x ?? '').trim() !== '') merged[k] = x; return merged })
+        setCounts(prev => ({ owners: Math.max(prev.owners, cnt.owners), classes: Math.max(prev.classes, cnt.classes), prior: Math.max(prev.prior, cnt.prior) }))
+        setSavedAt(active.updated)
+      } else setSavedAt(null)
+    } catch { /* storage unavailable: still works, answers just do not carry */ }
     loaded.current = true
   }, [])
   useEffect(() => {
-    if (!loaded.current || noPersist.current) return
+    if (!loaded.current) return
     try {
-      const keep = Object.fromEntries(Object.entries(v).filter(([k, x]) => x !== '' && !NOSTORE.test(k)))
-      if (Object.keys(keep).length) sessionStorage.setItem(STORAGE_130, JSON.stringify({ v: keep, counts })); else sessionStorage.removeItem(STORAGE_130)
+      const keep = Object.fromEntries(Object.entries(v).filter(([k, x]) => x !== '' && x !== undefined))
+      if (Object.keys(keep).length || counts.owners > 1 || counts.classes > 1 || counts.prior > 1) {
+        const res = saveActiveDraft(DRAFT_130, { v: keep, counts }, { sharedPatch: sharedPatchOf(v, counts) })
+        setSavedAt(res ? res.ts : null); setDrafts(listDraftMetas(DRAFT_130))
+      } else {
+        clearActiveDraft(DRAFT_130, { clearShared: true }); hydrateShared(null)
+        setSavedAt(null); setDrafts(listDraftMetas(DRAFT_130))
+      }
     } catch { /* ignore */ }
   }, [v, counts])
 
@@ -72,13 +107,20 @@ export function Acord130App() {
   const errors = useMemo(() => validate130(v, counts), [v, counts])
   const payload = useMemo(() => buildPayload130(v, counts, SITE), [v, counts])
   const items = useMemo(() => computeItems130(payload), [payload])
+  // Partial submissions (host 131 + 132): only a name plus a phone OR an email is needed to reach the visitor.
+  const errKeys = useMemo(() => Object.keys(errors), [errors])
+  const missingKeys = useMemo(() => errKeys.filter(k => (v[k] ?? '').trim() === ''), [errKeys, v])
+  const invalidKeys = useMemo(() => errKeys.filter(k => (v[k] ?? '').trim() !== ''), [errKeys, v])
+  const nameGiven = (v.businessName ?? '').trim() !== '' || (v.inspectionContactName ?? '').trim() !== ''
+  const anyContactTyped = (v.phone ?? '').trim() !== '' || (v.inspectionContactPhone ?? '').trim() !== '' || (v.email ?? '').trim() !== '' || (v.inspectionContactEmail ?? '').trim() !== ''
 
   useEffect(() => unmarkOnEdit(leftRef.current), [])
   useEffect(() => { if (marks.length) markPrefilled(leftRef.current, marks) }, [marks])
   const runDrop = (r: PdfRead): DropOutcome => {
     const p = prefill130(r)
     if (!p.count) return { count: 0, unmatched: p.unmatched, ambiguous: p.ambiguous }
-    noPersist.current = true
+    // Answers filled from a dropped PDF are saved under the same rules as typed answers.
+    dirty.current = true
     setStatus('idle'); setV(prev => ({ ...prev, ...p.values }))
     setCounts(c => ({ owners: Math.max(c.owners, p.counts.owners), classes: Math.max(c.classes, p.counts.classes), prior: Math.max(c.prior, p.counts.prior) }))
     setMarks(Object.keys(p.values))
@@ -168,18 +210,10 @@ export function Acord130App() {
     )
   }
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const all = Object.fromEntries(Object.keys(errors).map(k => [k, true]))
-    if (Object.keys(all).length) {
-      setTouched(t => ({ ...t, ...all })); setStatus('bad'); setMessage(`Please complete the ${Object.keys(errors).length} highlighted answer${Object.keys(errors).length === 1 ? '' : 's'}.`)
-      const first = Object.keys(errors)[0]; document.getElementById(`f-${first}`)?.focus?.()
-      return
-    }
-    if (!CONNECTED) { setStatus('bad'); setMessage('Not connected: your answers are complete and valid, but this build has no leads endpoint, so nothing was sent.'); return }
+  const send130 = async (mode: SubmissionStatus) => {
     setBusy(true); setStatus('idle')
     try {
-      const body = buildPayload130(v, counts, SITE)
+      const body = { ...buildPayload130(v, counts, SITE), ...statusFields(mode, mode === 'partial' ? missingKeys.map(labelFor130) : []) }
       const urlenc = (to: string) => fetch(to, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ 'form-name': FORM_NAME_130, ...body }).toString() })
       let captured = false
       try {
@@ -187,9 +221,70 @@ export function Acord130App() {
         if (res.ok) { const j = await res.json().catch(() => null); if (j && j.ok === true && j.stored !== false) captured = true } // a bare 2xx is not acceptance
       } catch { /* fall through to the Netlify fallback */ }
       if (!captured) { const r = await urlenc(NETLIFY_FALLBACK); if (!r.ok) throw new Error(String(r.status)) }
-      setStatus('ok'); setMessage('Thank you. We received your workers compensation quote request and will be in touch within 24 hours.')
-      setV({}); setCounts({ owners: 1, classes: 1, prior: 1 }); setTouched({})
+      if (mode === 'partial') {
+        // A partial send KEEPS the draft and the answers so the visitor can come back, finish and send again.
+        setStatus('ok'); setMessage(PARTIAL_MESSAGE); setPartialOpen(false)
+      } else {
+        setStatus('ok'); setMessage('Thank you. We received your workers compensation quote request and will be in touch within 24 hours.')
+        dirty.current = false
+        const key = activeDraftCustomerKey(DRAFT_130)
+        clearActiveDraft(DRAFT_130, { clearShared: true }); if (key) clearSharedForCustomer(key)
+        hydrateShared(null); clearShared()
+        setV({}); setCounts({ owners: 1, classes: 1, prior: 1 }); setTouched({}); setMarks([]); setPartialOpen(false)
+        setSavedAt(null); setDrafts(listDraftMetas(DRAFT_130))
+      }
     } catch { setStatus('bad'); setMessage('Something went wrong. Please call us or try again.') } finally { setBusy(false) }
+  }
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const all = Object.fromEntries(errKeys.map(k => [k, true]))
+    if (!nameGiven) { setTouched(t => ({ ...t, ...all, businessName: true, inspectionContactName: true })); setPartialOpen(false); setStatus('bad'); setMessage('Please add a business name or a contact name, and a phone number or an email so we can reach you.'); return }
+    if (!anyContactTyped) { setTouched(t => ({ ...t, ...all, phone: true, email: true, inspectionContactPhone: true, inspectionContactEmail: true })); setPartialOpen(false); setStatus('bad'); setMessage('Please add a phone number or an email so we can reach you.'); return }
+    if (invalidKeys.length) {
+      setTouched(t => ({ ...t, ...all })); setPartialOpen(false); setStatus('bad'); setMessage(`Please correct the ${invalidKeys.length} highlighted answer${invalidKeys.length === 1 ? '' : 's'}.`)
+      const first = invalidKeys[0]; document.getElementById(`f-${first}`)?.focus?.()
+      return
+    }
+    if (!CONNECTED) { setStatus('bad'); setMessage('Not connected: your answers are complete and valid, but this build has no leads endpoint, so nothing was sent.'); return }
+    if (missingKeys.length) {
+      // Do not block and do not send yet: say how many answers are missing and offer the two choices.
+      setTouched(t => ({ ...t, ...all })); setStatus('idle'); setMessage(''); setPartialOpen(true)
+      return
+    }
+    await send130('complete')
+  }
+
+  // "Clear my answers" (shared computers): clears the current saved draft, the answers on screen and its cross-app carry-over.
+  const clearAll = () => {
+    const key = activeDraftCustomerKey(DRAFT_130)
+    clearActiveDraft(DRAFT_130, { clearShared: true }); if (key) clearSharedForCustomer(key)
+    hydrateShared(null); clearShared()
+    dirty.current = false
+    setV({}); setCounts({ owners: 1, classes: 1, prior: 1 }); setTouched({}); setStatus('idle'); setMessage(''); setMarks([]); setPartialOpen(false)
+    setSavedAt(null); setDrafts(listDraftMetas(DRAFT_130))
+  }
+  // Staff: pick another saved draft, or start a new blank one (never overwrites an old draft, never borrows another customer's answers).
+  const continueDraft = (id: string) => {
+    try {
+      const d = switchToDraft<{ v: Flat; counts: Counts }>(DRAFT_130, id)
+      if (!d) return
+      hydrateShared(d.shared)
+      const base = seededFor({ ...(d.data?.v ?? {}) })
+      const cnt = fixCnt(d.data?.counts)
+      dirty.current = false
+      setV(base); setCounts(cnt); setTouched({}); setMarks([]); setPartialOpen(false); setStatus('idle'); setMessage('')
+      setSavedAt(d.updated); setDrafts(listDraftMetas(DRAFT_130))
+    } catch { /* ignore */ }
+  }
+  const startNew = () => {
+    try {
+      startNewDraft(DRAFT_130)
+      hydrateShared(null); clearShared()
+      dirty.current = false
+      setV({}); setCounts({ owners: 1, classes: 1, prior: 1 }); setTouched({}); setMarks([]); setPartialOpen(false); setStatus('idle'); setMessage('')
+      setSavedAt(null); setDrafts(listDraftMetas(DRAFT_130))
+    } catch { /* ignore */ }
   }
 
   const ownerRow = (n: number) => {
@@ -274,20 +369,21 @@ export function Acord130App() {
             <PolicyUpload route="/acord-130" />
             {!CONNECTED && <aside className="notconn" role="status" data-testid="not-connected"><b>Not connected.</b> This build has no leads endpoint configured, so pressing the button validates your answers but sends nothing.</aside>}
           </div>
+          <DraftBar drafts={drafts} savedAt={savedAt} onContinue={continueDraft} onStartNew={startNew} busy={busy} />
           <form name={FORM_NAME_130} method="POST" data-netlify="true" data-netlify-honeypot="bot-field" noValidate onSubmit={submit} className="q-form">
             <input type="hidden" name="form-name" value={FORM_NAME_130} />
             <div style={{ display: 'none' }}><input name="bot-field" tabIndex={-1} autoComplete="off" /></div>
 
             <section className="q-sec"><h3 className="q-h">Your business</h3>
               <div className="q-grid">
-                {txt('businessName', 'Business name as it should appear on the policy', { req: true })}
+                {txt('businessName', 'Customer business name as it should appear on the policy', { req: true })}
                 {sel('entityType', 'What kind of business is it?', ENTITY_130, { req: true })}
                 {v.entityType === '__other' && txt('entityOther', 'Describe it (21 characters max)', { req: true })}
                 {!isSole(v) && v.entityType && txt('fein', 'Business FEIN (federal tax ID)', { req: true, fmt: 'fein', ph: '12-3456789', help: 'The 9-digit number the IRS gave the business. Never a Social Security number.' })}
                 {txt('yearsInBusiness', 'Years in business', { req: true, fmt: 'digits', help: 'Type 0 if under a year.' })}
-                {txt('phone', 'Business phone', { req: true, type: 'tel' })}
+                {txt('phone', 'Customer business phone', { req: true, type: 'tel' })}
                 {txt('secondaryPhone', 'Second phone (optional)', { type: 'tel' })}
-                {txt('email', 'Business email', { req: true, type: 'email' })}
+                {txt('email', 'Customer business email', { req: true, type: 'email' })}
                 {txt('websiteUrl', 'Website (optional)')}
               </div>
               <div className="q-fld">
@@ -330,9 +426,9 @@ export function Acord130App() {
                 </div>
               )}
               <div className="q-grid">
-                {txt('inspectionContactName', 'Who should we call to set up a site visit?', { req: true })}
-                {txt('inspectionContactPhone', 'Their phone', { req: true, type: 'tel' })}
-                {txt('inspectionContactEmail', 'Their email (optional)', { type: 'email' })}
+                {txt('inspectionContactName', 'Customer contact name: who should we call to set up a site visit?', { req: true })}
+                {txt('inspectionContactPhone', 'Customer contact phone', { req: true, type: 'tel' })}
+                {txt('inspectionContactEmail', 'Customer contact email (optional)', { type: 'email' })}
               </div>
               <fieldset className="q-checks"><legend className="q-legend">Is the site visit contact also the billing / audit or claims contact? (tick any)</legend>
                 {chk('billingSameAsSiteVisit', 'Billing / audit contact is the same as the site visit contact (copies name and phone)')}
@@ -410,8 +506,16 @@ export function Acord130App() {
               <p className="q-help">Optional. Tick it only if you have read the notice above. It is never ticked for you.</p>
             </section>
 
+            {partialOpen && missingKeys.length > 0 && (
+              <div className="q-partial" role="status" data-testid="partial-prompt">
+                <p><b>{missingKeys.length} answer{missingKeys.length === 1 ? '' : 's'} still missing.</b> Keep filling in, or send what you have now.</p>
+                <button type="button" className="q-btn" data-testid="send-partial" disabled={busy} onClick={() => void send130('partial')}>Send what I have</button>{' '}
+                <button type="button" className="q-linkbtn" data-testid="keep-filling" disabled={busy} onClick={() => setPartialOpen(false)}>Keep filling in</button>
+              </div>
+            )}
             {status !== 'idle' && <p className={status === 'ok' ? 'q-ok' : 'q-bad'} role="status" data-testid="submit-status">{message}</p>}
             <button type="submit" className="q-btn" disabled={busy}>{busy ? 'Sending...' : 'Request my workers comp quote'}</button>
+            <ClearAnswers onClear={clearAll} />
           </form>
         </section>
         <section className="right" id="preview" aria-label="ACORD 130 form pages">

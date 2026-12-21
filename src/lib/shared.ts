@@ -1,7 +1,10 @@
-// Answers that carry from app to app inside one browser tab (sessionStorage, cleared when the tab closes): agency information and owners / officers.
+// Answers that carry from app to app inside one browser: agency information and owners / officers.
+// Since host mail 133 the snapshot belongs to ONE customer's draft (saved with it in draftStore, looked up by business name):
+// loadShared / saveShared work on the live snapshot of the active draft, hydrated whenever a draft is loaded, continued or started new,
+// so one customer's answers can never pre-fill another customer's application.
 // Nothing is invented: Central MGA publishes no agency details on this site, so AGENCY_DEFAULTS below is empty on purpose (see config note).
 // Owners / officers: only name + title are shared (never date of birth, pay, class codes or percentages).
-export const SHARED_KEY = 'cmga-shared-v1'
+export const SHARED_KEY = 'cmga-shared-v1' // old sessionStorage key; moved over once by draftStore.ensureMigrated()
 
 export const AGENCY_FIELDS = [
   { key: 'agencyName', label: 'Agency name', max: 60, type: 'text' },
@@ -20,23 +23,41 @@ export type Person = { name: string; title: string }
 export type Shared = { agency: Record<string, string>; owners: Person[]; contact: Person }
 const EMPTY = (): Shared => ({ agency: {}, owners: [], contact: { name: '', title: '' } })
 
+let live: Shared | null = null
+
+/** Replace the live cross-app snapshot (called when a draft is loaded / continued with its own snapshot, or null for a new blank draft). */
+export function hydrateShared(s: Partial<Shared> | null | undefined): void {
+  try {
+    if (!s) { live = null; return }
+    const base = EMPTY()
+    base.agency = { ...AGENCY_DEFAULTS, ...(s.agency ?? {}) }
+    base.owners = Array.isArray(s.owners) ? s.owners.map(p => ({ name: String(p?.name ?? ''), title: String(p?.title ?? '') })) : []
+    base.contact = { ...base.contact, ...(s.contact ?? {}) }
+    live = base
+  } catch { live = null }
+}
+
 export function loadShared(): Shared {
   const base = EMPTY()
   base.agency = { ...AGENCY_DEFAULTS }
   try {
-    if (typeof sessionStorage === 'undefined') return base
-    const s = sessionStorage.getItem(SHARED_KEY); if (!s) return base
-    const d = JSON.parse(s) as Partial<Shared>
-    return { agency: { ...base.agency, ...(d.agency ?? {}) }, owners: Array.isArray(d.owners) ? d.owners : [], contact: { ...base.contact, ...(d.contact ?? {}) } }
+    if (!live) return base
+    return { agency: { ...base.agency, ...live.agency }, owners: live.owners.map(p => ({ ...p })), contact: { ...base.contact, ...live.contact } }
   } catch { return base }
 }
 export function saveShared(patch: Partial<Shared>) {
   try {
-    if (typeof sessionStorage === 'undefined') return
     const cur = loadShared()
-    const next: Shared = { agency: patch.agency ? { ...cur.agency, ...patch.agency } : cur.agency, owners: patch.owners ?? cur.owners, contact: patch.contact ?? cur.contact }
-    sessionStorage.setItem(SHARED_KEY, JSON.stringify(next))
+    live = { agency: patch.agency ? { ...cur.agency, ...patch.agency } : cur.agency, owners: patch.owners ?? cur.owners, contact: patch.contact ?? cur.contact }
   } catch { /* storage unavailable: still works, answers just do not carry */ }
+}
+/** Drop the live cross-app snapshot (after a confirmed complete send, or "Clear my answers"). */
+export function clearShared() { live = null }
+/** The live snapshot as a value (to store with the active draft). Null when nothing is shared yet. */
+export function exportShared(): Shared | null {
+  if (!live) return null
+  const s = loadShared()
+  return s
 }
 /** The first person we know by name: owner / officer 1 if given, else the contact typed on 125 / 131. Pre-fill source only. */
 export function firstPerson(s: Shared): Person | null {

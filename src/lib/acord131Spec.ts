@@ -9,6 +9,7 @@ export { STATES, money, STATE_NAME }
 export type Flat = Record<string, string>
 export const FORM_NAME_131 = 'acord131'
 export const STORAGE_131 = 'cmga-acord131-answers-v1'
+export const DRAFT_131 = 'acord-131' // v2 localStorage draft name (see src/lib/draftStore.ts); STORAGE_131 is the legacy sessionStorage key moved over once
 
 export const LIMIT_REQ = ['umbrella limit requested - each occurrence', 'umbrella limit requested - aggregate'] as const
 export const GL_LIMITS: { key: string; label: string }[] = [
@@ -92,7 +93,50 @@ export function allKeys131(): string[] {
     K_CLAIMS, 'describe the product liability loss', 'watercraft owned - number, length and horsepower', ...YN_131.map(q => q.key),
     ...AGENCY_FIELDS.map(f => f.key as string), 'form_name', 'source',
   ]
+  out.push('_info_submission_status', '_info_missing_fields') // partial submission status (host mail 131 + 132)
   return [...new Set(out)]
+}
+
+/** Plain-language label for every field key a submission or validation error can name (used for _info_missing_fields). */
+const L131: Record<string, string> = {
+  'legal entity name': 'Customer legal name of the business (first named insured)',
+  [INTERNAL.street]: 'Business street address', [INTERNAL.city]: 'City', [INTERNAL.state]: 'State', [INTERNAL.zip]: 'ZIP code',
+  name: 'Customer contact name (who should we contact about this application?)', phone: 'Customer phone', email: 'Customer email',
+  'description of operations': 'Description of operations', 'names and locations of any subsidiary companies': 'Subsidiary companies: names and locations',
+  'annual payroll': 'Annual payroll', 'annual gross sales': 'Annual gross sales', 'foreign gross sales': 'Annual gross sales outside the U.S.',
+  'number of employees': 'Number of employees', 'describe the typical jobs you perform': 'Describe the typical jobs you perform',
+  'new or renewal': 'New umbrella or renewal?', 'umbrella effective date': 'Umbrella start date', 'umbrella expiration date': 'Umbrella end date',
+  'umbrella limit requested - each occurrence': 'Umbrella limit wanted, each occurrence', 'umbrella limit requested - aggregate': 'Umbrella limit wanted, aggregate',
+  'self-insured retention requested': 'Retention you will pay before the umbrella responds', 'do you want first dollar defense': 'First dollar defense',
+  'billing preference': 'Billing preference',
+  'underlying auto carrier and policy number': 'Business auto: insurance company', 'underlying auto combined single limit': 'Business auto: combined single limit',
+  'underlying general liability carrier and policy number': 'General liability: insurance company', [K_OCC]: 'General liability: occurrence or claims-made?',
+  ...Object.fromEntries(GL_LIMITS.map(g => [g.key, `General liability: ${g.label.toLowerCase()}`])),
+  'are defense costs within the aggregate, a separate limit, or unlimited': 'Are defense costs inside the aggregate, a separate limit, or unlimited?',
+  [K_EXCLUDED]: 'Has any product, work, accident or location been excluded, uninsured or self-insured under previous coverage?',
+  'retroactive date you are proposing for the umbrella': 'Retroactive date you want on the umbrella',
+  'retroactive date of the current underlying GL policy': 'Retroactive date of this general liability policy',
+  'date you entered uninterrupted claims made coverage': 'Date you entered uninterrupted claims-made coverage',
+  [K_TAIL]: 'Was tail coverage bought for any previous primary or excess policy?',
+  'underlying employers liability carrier and policy number': 'Employers liability: insurance company',
+  'underlying employers liability each accident limit': 'Employers liability: each accident limit',
+  'underlying employers liability disease each employee limit': 'Employers liability: disease, each employee limit',
+  [INTERNAL.anyClaims]: 'Any liability claims over $10,000 in the past 5 years?',
+  [K_CLAIMS]: 'Liability claims over $10,000 in the past 5 years (details)',
+  'describe the product liability loss': 'Describe the product liability loss',
+  'watercraft owned - number, length and horsepower': 'Watercraft: how many, how long, how much horsepower',
+  ...Object.fromEntries(AGENCY_FIELDS.map(f => [f.key, f.label])),
+}
+const TERM_LABEL_131: Record<string, string> = { 'underlying auto policy term': 'Auto', 'underlying general liability policy term': 'General liability', 'underlying employers liability policy term': 'Employers liability' }
+export function labelFor131(key: string): string {
+  const yn = YN_131.find(q => q.key === key)
+  if (yn) return yn.q
+  for (const t of TERMS) {
+    if (key === t) return `${TERM_LABEL_131[t]} policy term`
+    if (key === termFrom(t)) return `${TERM_LABEL_131[t]} policy start date`
+    if (key === termTo(t)) return `${TERM_LABEL_131[t]} policy end date`
+  }
+  return L131[key] ?? key
 }
 
 const digits = (s: string) => (s ?? '').replace(/\D/g, '')

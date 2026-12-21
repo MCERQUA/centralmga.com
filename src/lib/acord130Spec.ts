@@ -5,6 +5,7 @@ import { AGENCY_FIELDS } from './shared.ts'
 export type Flat = Record<string, string>
 export const FORM_NAME_130 = 'acord130'
 export const STORAGE_130 = 'cmga-acord130-answers-v1'
+export const DRAFT_130 = 'acord-130' // v2 localStorage draft name (see src/lib/draftStore.ts); STORAGE_130 is the legacy sessionStorage key moved over once
 export const STATES = ['AL','AK','AZ','AR','CA','CO','CT','DE','DC','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY']
 export const STATE_NAME: Record<string, string> = { AL:'Alabama',AK:'Alaska',AZ:'Arizona',AR:'Arkansas',CA:'California',CO:'Colorado',CT:'Connecticut',DE:'Delaware',DC:'District of Columbia',FL:'Florida',GA:'Georgia',HI:'Hawaii',ID:'Idaho',IL:'Illinois',IN:'Indiana',IA:'Iowa',KS:'Kansas',KY:'Kentucky',LA:'Louisiana',ME:'Maine',MD:'Maryland',MA:'Massachusetts',MI:'Michigan',MN:'Minnesota',MS:'Mississippi',MO:'Missouri',MT:'Montana',NE:'Nebraska',NV:'Nevada',NH:'New Hampshire',NJ:'New Jersey',NM:'New Mexico',NY:'New York',NC:'North Carolina',ND:'North Dakota',OH:'Ohio',OK:'Oklahoma',OR:'Oregon',PA:'Pennsylvania',RI:'Rhode Island',SC:'South Carolina',SD:'South Dakota',TN:'Tennessee',TX:'Texas',UT:'Utah',VT:'Vermont',VA:'Virginia',WA:'Washington',WV:'West Virginia',WI:'Wisconsin',WY:'Wyoming' }
 
@@ -125,7 +126,47 @@ export function allKeys130(): string[] {
   for (const q of YN_130) out.push(`yn_${q.key}`, `ynExplain_${q.key}`)
   out.push('travelStates', 'workFromHomeCount', 'lossRunsAttached', 'informationPracticesNotice', ...Object.values(OTHER_DESC_130))
   out.push('name', 'form_name', 'source')
+  out.push('_info_submission_status', '_info_missing_fields') // partial submission status (host mail 131 + 132)
   return [...new Set(out)]
+}
+
+/** Plain-language label for every field key a submission or validation error can name (used for _info_missing_fields). */
+const L130: Record<string, string> = {
+  businessName: 'Customer business name as it should appear on the policy', entityType: 'What kind of business is it?', entityOther: 'Describe your type of business entity',
+  fein: 'Business FEIN (federal tax ID)', yearsInBusiness: 'Years in business', phone: 'Customer business phone', secondaryPhone: 'Second phone', email: 'Customer business email',
+  websiteUrl: 'Website', sicCode: 'SIC code', naicsCode: 'NAICS code', ncciRiskId: 'NCCI risk ID', ratingBureauId: 'State rating bureau ID',
+  operationsDescription: 'What does your company do?', streetAddress: 'Business street address', city: 'City', physicalCounty: 'County', physicalState: 'State', zip: 'ZIP code',
+  mailingSameAsPhysical: 'Mailing address is the same as the street address', mailingAddress: 'Mailing address', mailingCity: 'Mailing city', mailingState: 'Mailing state', mailingZip: 'Mailing ZIP code',
+  desiredEffectiveDate: 'Start date', desiredExpirationDate: 'End date', workStates: 'State where your employees work',
+  elEachAccident: 'Employers liability: each accident', elDiseasePolicy: 'Employers liability: disease, whole policy', elDiseaseEachEmployee: 'Employers liability: disease, each employee',
+  experienceMod: 'Experience modification factor', inspectionContactName: 'Customer contact name: who should we call to set up a site visit?', inspectionContactPhone: 'Customer contact phone',
+  inspectionContactEmail: 'Customer contact email', accountingContactName: 'Billing / audit contact', accountingContactPhone: 'Billing / audit contact phone',
+  claimsContactName: 'Claims contact', claimsContactPhone: 'Claims contact phone', travelStates: 'Which states?', workFromHomeCount: 'How many employees work from home?',
+  lossRunsAttached: 'Will you attach loss runs?', informationPracticesNotice: 'Privacy notice acknowledgement',
+  wcCoverageOtherDescription: 'What is it? (other coverage option)', wcDeductibleOtherDescription: 'What is it? (other deductible)',
+  ...Object.fromEntries(COVER_130.map(c => [c.name, c.label])),
+  ...Object.fromEntries(AGENCY_FIELDS.map(f => [f.key, f.label])),
+}
+const OWNER_LABEL_130: Record<string, string> = {
+  Name: 'Full name', TitleRelationship: 'Role', DateOfBirth: 'Date of birth', Duties: 'What they do (short)',
+  IncludedExcluded: 'Covered by this policy?', OwnershipPct: 'Percent of the company they own', ClassCode: 'Class code for this owner', Payroll: 'Yearly pay counted for this owner',
+}
+const CLASS_LABEL_130: Record<string, string> = { Code: 'Class code', Duties: 'What these employees do', FullTime: 'Full-time employees', PartTime: 'Part-time employees', Payroll: 'Total yearly payroll for this work' }
+const PRIOR_LABEL_130: Record<string, string> = {
+  Year: 'Year the policy started', Carrier: 'Insurance company', Premium: 'Premium paid for the year', Mod: 'Experience mod used',
+  ClaimCount: 'Number of claims', Paid: 'Total paid on claims', Reserved: 'Still reserved on open claims',
+}
+export function labelFor130(key: string): string {
+  if (key.startsWith('ynExplain_')) { const q = YN_130.find(x => x.key === key.slice(10)); return q ? `Explain: ${q.q}` : key }
+  if (key.startsWith('yn_')) { const q = YN_130.find(x => x.key === key.slice(3)); return q ? q.q : key }
+  if (L130[key]) return L130[key]
+  let m = /^owner(Name|TitleRelationship|DateOfBirth|Duties|IncludedExcluded|OwnershipPct|ClassCode|Payroll)(\d*)$/.exec(key)
+  if (m) return `Owner or officer ${m[2] || '1'}: ${OWNER_LABEL_130[m[1]]}`
+  m = /^class(Code|Duties|FullTime|PartTime|Payroll)(\d+)$/.exec(key)
+  if (m) return `Type of work ${m[2]}: ${CLASS_LABEL_130[m[1]]}`
+  m = /^priorYear(\d+)(Year|Carrier|Premium|Mod|ClaimCount|Paid|Reserved)$/.exec(key)
+  if (m) return `${Number(m[1]) === 1 ? 'Most recent policy year' : `Policy year ${Number(m[1]) - 1} back`}: ${PRIOR_LABEL_130[m[2]]}`
+  return key
 }
 
 export const isSole = (v: Flat) => v.entityType === 'Sole proprietor'

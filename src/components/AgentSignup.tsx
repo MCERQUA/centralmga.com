@@ -4,8 +4,16 @@
 //   else urlencoded post to the Netlify Forms stub (/__forms.html) with form-name=agent-signup.
 // Canonical keys: name, businessName (agency), email, phone. Everything else posts as `_info_<name>`.
 // Empty webhook = form disabled, posts nowhere, answers are kept. No sensitive data is asked for.
-import React, { useState } from 'react'
+// Drafts (host 131 + 132 + 133): saved on this device (localStorage, 30-day expiry, several drafts), partial sends allowed with a name plus phone or email.
+import React, { useEffect, useRef, useState } from 'react'
 import { LEADS_WEBHOOK_URL, NETLIFY_FALLBACK, SITE } from '@/lib/config'
+import { ClearAnswers } from '@/components/ClearAnswers'
+import { DraftBar } from '@/components/DraftBar'
+import { PARTIAL_MESSAGE, statusFields, type SubmissionStatus } from '@/lib/partial'
+import {
+  DRAFT_NAMES, activeDraftCustomerKey, clearActiveDraft, clearSharedForCustomer, listDraftMetas, loadActiveDraft,
+  saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta,
+} from '@/lib/draftStore'
 
 export const AGENT_FORM_NAME = 'agent-signup'
 const CONNECTED = LEADS_WEBHOOK_URL !== ''
@@ -14,6 +22,11 @@ const LINES = ['Commercial general liability', 'Workers compensation', 'Commerci
 
 type V = { name: string; agency: string; license: string; phone: string; email: string; heard: string; existingMga: string }
 const EMPTY: V = { name: '', agency: '', license: '', phone: '', email: '', heard: '', existingMga: '' }
+type DraftData = { v?: Partial<V>; states?: string[]; lines?: string[] }
+const AGENT_LABELS: Record<keyof V, string> = {
+  name: 'Your name', agency: 'Agency name', license: 'Agency NPN or license number', phone: 'Phone', email: 'Email',
+  heard: 'How did you hear about us?', existingMga: 'Currently places business through an MGA',
+}
 
 export function AgentSignup() {
   const [v, setV] = useState<V>(EMPTY)
@@ -23,8 +36,44 @@ export function AgentSignup() {
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<'idle' | 'ok' | 'bad'>('idle')
   const [message, setMessage] = useState('')
+  const [partialOpen, setPartialOpen] = useState(false)
+  const [drafts, setDrafts] = useState<DraftMeta[]>([])
+  const [savedAt, setSavedAt] = useState<number | null>(null)
+  const loaded = useRef(false)
   const set = (k: keyof V, x: string) => setV(p => ({ ...p, [k]: x }))
   const toggle = (arr: string[], x: string, put: (a: string[]) => void) => put(arr.includes(x) ? arr.filter(y => y !== x) : [...arr, x])
+
+  // Restore the active draft (never overwrites something already typed).
+  useEffect(() => {
+    try {
+      const active = loadActiveDraft<DraftData>(DRAFT_NAMES.agentSignup)
+      setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
+      if (active && active.data) {
+        const dd = active.data
+        setV(prev => {
+          const next: V = { ...EMPTY, ...(dd.v && typeof dd.v === 'object' ? dd.v : {}) }
+          for (const k of Object.keys(next) as (keyof V)[]) if ((prev[k] ?? '').trim() !== '') next[k] = prev[k]
+          return next
+        })
+        if (Array.isArray(dd.states)) setStates(prev => prev.length ? prev : dd.states as string[])
+        if (Array.isArray(dd.lines)) setLines(prev => prev.length ? prev : dd.lines as string[])
+        setSavedAt(active.updated)
+      } else setSavedAt(null)
+    } catch { /* storage unavailable: still works */ }
+    loaded.current = true
+  }, [])
+  useEffect(() => {
+    if (!loaded.current) return
+    try {
+      const any = Object.values(v).some(x => x.trim() !== '') || states.length > 0 || lines.length > 0
+      if (any) {
+        const res = saveActiveDraft(DRAFT_NAMES.agentSignup, { v, states, lines })
+        setSavedAt(res ? res.ts : null); setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
+      } else {
+        clearActiveDraft(DRAFT_NAMES.agentSignup); setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
+      }
+    } catch { /* ignore */ }
+  }, [v, states, lines])
 
   const errors: Partial<Record<keyof V, string>> = {}
   if (!v.name.trim()) errors.name = 'Name is required'
@@ -32,12 +81,36 @@ export function AgentSignup() {
   if (v.phone.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '').length !== 10) errors.phone = 'Enter a 10-digit phone number'
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email.trim())) errors.email = 'Enter a valid email address'
   const err = (k: keyof V) => (touched && errors[k] ? <p className="q-err" role="alert">{errors[k]}</p> : null)
+  // Partial submissions (host 132): split the validation errors into missing answers and typed values that failed a format check.
+  const errKeys = Object.keys(errors) as (keyof V)[]
+  const missingKeys = errKeys.filter(k => (v[k] ?? '').trim() === '')
+  const invalidKeys = errKeys.filter(k => (v[k] ?? '').trim() !== '')
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setTouched(true)
-    if (Object.keys(errors).length) { setStatus('bad'); setMessage('Please complete the highlighted fields.'); return }
-    if (!CONNECTED) { setStatus('bad'); setMessage('Not connected: your answers are complete and valid, but this build has no leads endpoint, so nothing was sent. Your answers are still here.'); return }
+  const resetState = () => { setV(EMPTY); setStates([]); setLines([]); setTouched(false); setPartialOpen(false); setStatus('idle'); setMessage('') }
+  const continueDraft = (id: string) => {
+    try {
+      const d = switchToDraft<DraftData>(DRAFT_NAMES.agentSignup, id)
+      if (!d) return
+      const vv = d.data?.v && typeof d.data.v === 'object' ? d.data.v : {}
+      resetState()
+      setV({ ...EMPTY, ...vv })
+      setStates(Array.isArray(d.data?.states) ? d.data!.states! : [])
+      setLines(Array.isArray(d.data?.lines) ? d.data!.lines! : [])
+      setSavedAt(d.updated); setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
+    } catch { /* ignore */ }
+  }
+  const startNew = () => {
+    try { startNewDraft(DRAFT_NAMES.agentSignup); resetState(); setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup)) } catch { /* ignore */ }
+  }
+  const clearAll = () => {
+    try {
+      const key = activeDraftCustomerKey(DRAFT_NAMES.agentSignup)
+      clearActiveDraft(DRAFT_NAMES.agentSignup, { clearShared: true }); if (key) clearSharedForCustomer(key)
+      resetState(); setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
+    } catch { /* ignore */ }
+  }
+
+  const doSend = async (mode: SubmissionStatus) => {
     setBusy(true); setStatus('idle')
     const payload: Record<string, string> = {
       name: v.name.trim(), businessName: v.agency.trim(), email: v.email.trim(), phone: v.phone.trim(),
@@ -48,6 +121,7 @@ export function AgentSignup() {
       _info_currently_works_with_an_mga: v.existingMga,
       form_name: AGENT_FORM_NAME, source: SITE, landing_url: window.location.href,
     }
+    Object.assign(payload, statusFields(mode, mode === 'partial' ? missingKeys.map(k => AGENT_LABELS[k]) : []))
     try {
       let captured = false
       try {
@@ -61,11 +135,33 @@ export function AgentSignup() {
         })
         if (!r.ok) throw new Error(String(r.status))
       }
-      setStatus('ok'); setMessage('Thank you. We received your request to sell with Central MGA.')
-      setV(EMPTY); setStates([]); setLines([]); setTouched(false)
+      if (mode === 'partial') {
+        // A partial send KEEPS the draft and the answers so the visitor can come back, finish and send again.
+        setStatus('ok'); setMessage(PARTIAL_MESSAGE); setPartialOpen(false)
+      } else {
+        setStatus('ok'); setMessage('Thank you. We received your request to sell with Central MGA.')
+        const key = activeDraftCustomerKey(DRAFT_NAMES.agentSignup)
+        clearActiveDraft(DRAFT_NAMES.agentSignup, { clearShared: true }); if (key) clearSharedForCustomer(key)
+        resetState(); setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
+      }
     } catch {
       setStatus('bad'); setMessage('Something went wrong and nothing was saved. Your answers are still here. Please try again.')
     } finally { setBusy(false) }
+  }
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setTouched(true)
+    if (!v.name.trim()) { setPartialOpen(false); setStatus('bad'); setMessage('Please add your name, and a phone number or an email so we can reach you.'); return }
+    if (!v.phone.trim() && !v.email.trim()) { setPartialOpen(false); setStatus('bad'); setMessage('Please add a phone number or an email so we can reach you.'); return }
+    if (invalidKeys.length) { setPartialOpen(false); setStatus('bad'); setMessage('Please correct the highlighted answers.'); return }
+    if (!CONNECTED) { setStatus('bad'); setMessage('Not connected: your answers are complete and valid, but this build has no leads endpoint, so nothing was sent. Your answers are still here.'); return }
+    if (missingKeys.length) {
+      // Do not block and do not send yet: say how many answers are missing and offer the two choices.
+      setStatus('idle'); setMessage(''); setPartialOpen(true)
+      return
+    }
+    await doSend('complete')
   }
 
   const txt = (k: keyof V, label: string, o: { type?: string; req?: boolean; ph?: string; ac?: string } = {}) => (
@@ -78,52 +174,63 @@ export function AgentSignup() {
   )
 
   return (
-    <form name={AGENT_FORM_NAME} method="POST" noValidate onSubmit={submit} className="q-form ag-form" data-testid="agent-signup">
-      <div style={{ display: 'none' }}><input name="bot-field" tabIndex={-1} autoComplete="off" /></div>
-      <section className="q-sec">
-        <h3 className="q-h">About you</h3>
-        <div className="q-grid">
-          {txt('name', 'Your name', { req: true, ac: 'name' })}
-          {txt('agency', 'Agency name', { req: true, ac: 'organization' })}
-          {txt('phone', 'Phone', { req: true, type: 'tel', ac: 'tel' })}
-          {txt('email', 'Email', { req: true, type: 'email', ac: 'email' })}
-          {txt('license', 'Agency NPN or license number (optional)')}
-        </div>
-      </section>
-      <section className="q-sec">
-        <h3 className="q-h">Where you are licensed</h3>
-        <fieldset>
-          <legend className="q-legend">Licensed states (optional, pick all that apply)</legend>
-          <div className="ag-states">
-            {STATES.map(s => (
-              <label key={s} className="q-opt"><input type="checkbox" name="licensed_states" value={s} checked={states.includes(s)} onChange={() => toggle(states, s, setStates)} />{s}</label>
-            ))}
+    <>
+      <DraftBar drafts={drafts} savedAt={savedAt} onContinue={continueDraft} onStartNew={startNew} busy={busy} />
+      <form name={AGENT_FORM_NAME} method="POST" noValidate onSubmit={submit} className="q-form ag-form" data-testid="agent-signup">
+        <div style={{ display: 'none' }}><input name="bot-field" tabIndex={-1} autoComplete="off" /></div>
+        <section className="q-sec">
+          <h3 className="q-h">About you</h3>
+          <div className="q-grid">
+            {txt('name', 'Your name', { req: true, ac: 'name' })}
+            {txt('agency', 'Agency name', { req: true, ac: 'organization' })}
+            {txt('phone', 'Phone', { req: true, type: 'tel', ac: 'tel' })}
+            {txt('email', 'Email', { req: true, type: 'email', ac: 'email' })}
+            {txt('license', 'Agency NPN or license number (optional)')}
           </div>
-        </fieldset>
-      </section>
-      <section className="q-sec">
-        <h3 className="q-h">What you write</h3>
-        <fieldset>
-          <legend className="q-legend">Lines you write (optional)</legend>
-          <div className="ag-lines">
-            {LINES.map(l => (
-              <label key={l} className="q-opt"><input type="checkbox" name="lines_written" value={l} checked={lines.includes(l)} onChange={() => toggle(lines, l, setLines)} />{l}</label>
-            ))}
+        </section>
+        <section className="q-sec">
+          <h3 className="q-h">Where you are licensed</h3>
+          <fieldset>
+            <legend className="q-legend">Licensed states (optional, pick all that apply)</legend>
+            <div className="ag-states">
+              {STATES.map(s => (
+                <label key={s} className="q-opt"><input type="checkbox" name="licensed_states" value={s} checked={states.includes(s)} onChange={() => toggle(states, s, setStates)} />{s}</label>
+              ))}
+            </div>
+          </fieldset>
+        </section>
+        <section className="q-sec">
+          <h3 className="q-h">What you write</h3>
+          <fieldset>
+            <legend className="q-legend">Lines you write (optional)</legend>
+            <div className="ag-lines">
+              {LINES.map(l => (
+                <label key={l} className="q-opt"><input type="checkbox" name="lines_written" value={l} checked={lines.includes(l)} onChange={() => toggle(lines, l, setLines)} />{l}</label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend className="q-legend">Do you currently place business through a managing general agent? (optional)</legend>
+            <div className="flex flex-wrap gap-x-6 gap-y-1">
+              {['Yes', 'No'].map(o => (
+                <label key={o} className="q-opt"><input type="radio" name="existingMga" value={o} checked={v.existingMga === o} onChange={() => set('existingMga', o)} />{o}</label>
+              ))}
+            </div>
+          </fieldset>
+          {txt('heard', 'How did you hear about us? (optional)')}
+        </section>
+        {partialOpen && missingKeys.length > 0 && (
+          <div className="q-partial" role="status" data-testid="partial-prompt">
+            <p><b>{missingKeys.length} answer{missingKeys.length === 1 ? '' : 's'} still missing.</b> Keep filling in, or send what you have now.</p>
+            <button type="button" className="q-btn" data-testid="send-partial" disabled={busy} onClick={() => void doSend('partial')}>Send what I have</button>{' '}
+            <button type="button" className="q-linkbtn" data-testid="keep-filling" disabled={busy} onClick={() => setPartialOpen(false)}>Keep filling in</button>
           </div>
-        </fieldset>
-        <fieldset>
-          <legend className="q-legend">Do you currently place business through a managing general agent? (optional)</legend>
-          <div className="flex flex-wrap gap-x-6 gap-y-1">
-            {['Yes', 'No'].map(o => (
-              <label key={o} className="q-opt"><input type="radio" name="existingMga" value={o} checked={v.existingMga === o} onChange={() => set('existingMga', o)} />{o}</label>
-            ))}
-          </div>
-        </fieldset>
-        {txt('heard', 'How did you hear about us? (optional)')}
-      </section>
-      <button type="submit" className="q-btn" disabled={busy}>{busy ? 'Sending...' : 'Sign up to sell with Central'}</button>
-      {status !== 'idle' && <div className={status === 'ok' ? 'q-ok' : 'q-bad'} role="status">{message}</div>}
-      <p className="fine">Do not enter Social Security numbers, tax IDs, bank details or dates of birth. Signing up is a request to talk, not an appointment or approval.</p>
-    </form>
+        )}
+        <button type="submit" className="q-btn" disabled={busy}>{busy ? 'Sending...' : 'Sign up to sell with Central'}</button>
+        {status !== 'idle' && <div className={status === 'ok' ? 'q-ok' : 'q-bad'} role="status">{message}</div>}
+        <ClearAnswers onClear={clearAll} />
+        <p className="fine">Do not enter Social Security numbers, tax IDs, bank details or dates of birth. Signing up is a request to talk, not an appointment or approval.</p>
+      </form>
+    </>
   )
 }

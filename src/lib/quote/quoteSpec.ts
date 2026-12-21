@@ -379,11 +379,11 @@ export function emptyQuote(): Flat {
 
 // ------------------------------------------------------------------- labels
 export const LABELS: Record<string, string> = {
-  firstName: 'First name', lastName: 'Last name', businessName: 'Business name', entityType: 'Business entity',
+  firstName: 'Customer first name', lastName: 'Customer last name', businessName: 'Business name', entityType: 'Business entity',
   businessStartDate: 'Date business started', fein: 'FEIN', sicCode: 'SIC code', naicsCode: 'NAICS code',
   address: 'Mailing address', city: 'Mailing city', state: 'Mailing state', zip: 'Mailing ZIP',
   physicalAddress: 'Physical street address', physicalCity: 'Physical city', physicalCounty: 'Physical county',
-  physicalState: 'Physical state', physicalZip: 'Physical ZIP', email: 'Email', phone: 'Phone',
+  physicalState: 'Physical state', physicalZip: 'Physical ZIP', email: 'Customer email', phone: 'Customer phone',
   businessDescription: 'Description of operations', tradeType: 'Trade / class of business',
   statesOfOperation: 'States where you work', usesSubcontractors: 'Do you use subcontractors',
   subsCarryInsurance: 'Do your subs carry their own insurance', workSubcontractedPercent: 'Percent of work subcontracted',
@@ -406,6 +406,7 @@ export const LABELS: Record<string, string> = {
   rentEquipmentTypes: 'Type of equipment rented or loaned', rentEquipmentInstructionGiven: 'Instruction given to renters',
   leaseEmployeesWorkersCompCarried: 'Workers compensation carried for leased employees',
   general_coverageTerminated__conditionCorrectedDescription: 'Description of how the condition was corrected',
+  general_coverageTerminated__nonPayment: 'Why was coverage terminated (tick at least one reason)',
   general_coverageTerminated__reasons: 'Reason coverage was terminated',
 }
 

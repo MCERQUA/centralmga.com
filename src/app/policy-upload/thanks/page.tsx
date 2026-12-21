@@ -1,12 +1,14 @@
 import Link from 'next/link'
 import { HomeHeader } from '@/components/home/HomeHeader'
 import { HomeFooter } from '@/components/home/HomeFooter'
+import { PolicyUploadThanks } from '@/components/PolicyUploadThanks'
 
 export const metadata = { title: 'Thank you | Central MGA', robots: { index: false, follow: false } }
 
 export default function Page() {
   return (
     <div className="mg">
+      <PolicyUploadThanks />
       <HomeHeader />
       <main>
         <section className="mg-sec" aria-labelledby="pu-thanks-h">

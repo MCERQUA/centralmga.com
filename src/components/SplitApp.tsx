@@ -5,7 +5,7 @@ import { PolicyUpload } from '@/components/PolicyUpload'
 import { QuoteForm } from '@/components/quote/QuoteForm'
 import { AcordPane } from '@/components/AcordPane'
 import { computeItems, widgetsFor } from '@/lib/overlay'
-import { FORM_NAME, LEADS_WEBHOOK_URL, NETLIFY_FALLBACK, ROUTES, SITE, STORAGE_KEY, type RouteKey } from '@/lib/config'
+import { FORM_NAME, LEADS_WEBHOOK_URL, NETLIFY_FALLBACK, ROUTES, SITE, type RouteKey } from '@/lib/config'
 import { TODO_140 } from '@/lib/todo140'
 import { PropertySection, propertyFilter } from '@/components/PropertySection'
 import { PdfDrop, type DropOutcome } from '@/components/PdfDrop'
@@ -13,7 +13,13 @@ import { prefill125, isAcord125Family } from '@/lib/prefill125'
 import { markPrefilled, unmarkOnEdit } from '@/lib/prefillMarks'
 import type { PdfRead } from '@/lib/pdfRead'
 import { AgencyFields } from '@/components/AgencyFields'
-import { AGENCY_KEYS, firstPerson, loadShared, saveShared, splitName } from '@/lib/shared'
+import { ClearAnswers } from '@/components/ClearAnswers'
+import { DraftBar } from '@/components/DraftBar'
+import { AGENCY_KEYS, clearShared, firstPerson, hydrateShared, loadShared, saveShared, splitName, type Shared } from '@/lib/shared'
+import {
+  DRAFT_NAMES, activeDraftCustomerKey, clearActiveDraft, clearSharedForCustomer, draftCustomerKey, listDraftMetas, loadActiveDraft,
+  saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta, type SharedSnapshot,
+} from '@/lib/draftStore'
 
 type Flat = Record<string, string>
 const CONNECTED = LEADS_WEBHOOK_URL !== ''
@@ -35,6 +41,8 @@ export function SplitApp({ route }: { route: RouteKey }) {
   const [page, setPage] = useState<number>(R.pages[0])
   const [focus, setFocus] = useState('')
   const [hint, setHint] = useState('')
+  const [drafts, setDrafts] = useState<DraftMeta[]>([])
+  const [savedAt, setSavedAt] = useState<number | null>(null)
   const loaded = useRef(false)
   const lastName = useRef('')   // last business name seen in this page's form
   const extName = useRef('')    // last name that arrived from another page (not typed here)
@@ -42,43 +50,60 @@ export function SplitApp({ route }: { route: RouteKey }) {
   const chan = useRef<BroadcastChannel | null>(null)
   const latest = useRef<Flat>({})
   const leftRef = useRef<HTMLElement>(null)
-  const noPersist = useRef(false)          // set by a PDF drop: prefilled answers are never written to storage or broadcast to other tabs
   const marks = useRef<string[]>([])
 
-  // carry answers across the three routes (tab-scoped sessionStorage; cleared when the tab closes or after a successful send)
+  // Restore the active draft across refresh, tab close and browser restart (localStorage, 30-day expiry, several drafts per form; old sessionStorage draft moved over once).
+  // Carry-over from the other apps (never overwrites an answer already here): agency information and the contact, only for the SAME customer name.
+  const mergedForDraft = (d: Flat, sharedSnap: SharedSnapshot | null): Flat => {
+    hydrateShared(sharedSnap)
+    const sh = loadShared(), seed: Flat = {}
+    for (const k of AGENCY_KEYS) if (!(d[`_info_${k}`] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[`_info_${k}`] = sh.agency[k]
+    const p = firstPerson(sh)
+    if (p && !(d.firstName ?? '').trim() && !(d.lastName ?? '').trim()) {
+      const nm = splitName(p.name); seed.firstName = nm.first; seed.lastName = nm.last
+    }
+    return { ...d, ...seed }
+  }
   useEffect(() => {
     try {
-      const s = sessionStorage.getItem(STORAGE_KEY)
-      const d = (s ? JSON.parse(s) : {}) as Flat
-      // Carry-over from the other apps (editable, never overwrites an answer already here): agency information, and the owner / officer entered on the 130 as the contact.
-      const sh = loadShared(), seed: Flat = {}
-      for (const k of AGENCY_KEYS) if (!(d[`_info_${k}`] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[`_info_${k}`] = sh.agency[k]
-      const p = firstPerson(sh)
-      if (p && !(d.firstName ?? '').trim() && !(d.lastName ?? '').trim()) {
-        const nm = splitName(p.name); seed.firstName = nm.first; seed.lastName = nm.last
-      }
-      if (s || Object.keys(seed).length) { const dd = { ...d, ...seed }; extName.current = lastName.current = dd.businessName ?? ''; setRestore(r => ({ key: r.key + 1, defaults: dd })); setVals(dd) }
+      const active = loadActiveDraft<Flat>(DRAFT_NAMES.acord125)
+      setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
+      if (active && active.data && typeof active.data === 'object') {
+        const dd = mergedForDraft({ ...active.data }, active.shared)
+        // Restoring must never overwrite something the visitor has already typed.
+        for (const [k, x] of Object.entries(latest.current)) if ((x ?? '').trim() !== '') dd[k] = x
+        extName.current = lastName.current = dd.businessName ?? ''
+        setRestore(r => ({ key: r.key + 1, defaults: dd })); setVals(dd); setSavedAt(active.updated)
+      } else { hydrateShared(null); setSavedAt(null) }
     } catch { /* storage unavailable: still works, answers just do not carry */ }
     loaded.current = true
   }, [])
   const onValues = useCallback((v: Flat) => {
     setVals(v)
     // live applicant name: the 125 announces its business name; the 126 and 140 (below) adopt it unless the user typed their own here
-    if (loaded.current && !noPersist.current) {
+    if (loaded.current) {
       const nm = v.businessName ?? ''
       if (nm !== lastName.current) {
         if (nm !== extName.current) { if (route !== '125') nameEdited.current = true; try { chan.current?.postMessage({ businessName: nm }) } catch { /* ignore */ } }
         lastName.current = nm
       }
     }
-    if (!loaded.current || noPersist.current) return
+    if (!loaded.current) return
     try {
-      const cur = loadShared(), ag = Object.fromEntries(AGENCY_KEYS.map(k => [k, v[`_info_${k}`] ?? ''])), nm = `${v.firstName ?? ''} ${v.lastName ?? ''}`.trim()
-      if (AGENCY_KEYS.some(k => ag[k] !== (cur.agency[k] ?? '')) || (nm && nm !== cur.contact.name)) saveShared({ agency: ag, ...(nm ? { contact: { name: nm, title: '' } } : {}) })
+      const ag = Object.fromEntries(AGENCY_KEYS.map(k => [k, v[`_info_${k}`] ?? ''])), nm = `${v.firstName ?? ''} ${v.lastName ?? ''}`.trim()
+      saveShared({ agency: ag, ...(nm ? { contact: { name: nm, title: '' } } : {}) })
     } catch { /* ignore */ }
     try {
       const keep = Object.fromEntries(Object.entries(v).filter(([, x]) => x !== '' && x !== undefined))
-      if (Object.keys(keep).length > 1) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(keep)); else sessionStorage.removeItem(STORAGE_KEY)
+      if (Object.keys(keep).length > 1) {
+        const nm = `${v.firstName ?? ''} ${v.lastName ?? ''}`.trim()
+        const patch: Partial<SharedSnapshot> = { agency: Object.fromEntries(AGENCY_KEYS.map(k => [k, v[`_info_${k}`] ?? ''])), ...(nm ? { contact: { name: nm, title: '' } } : {}) }
+        const res = saveActiveDraft(DRAFT_NAMES.acord125, keep, { sharedPatch: patch })
+        if (res) { setSavedAt(res.ts) } else { setSavedAt(null) }
+        setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
+      } else {
+        clearActiveDraft(DRAFT_NAMES.acord125, { clearShared: true }); hydrateShared(null); setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
+      }
     } catch { /* ignore */ }
   }, [route])
   useEffect(() => { latest.current = vals }, [vals])
@@ -111,12 +136,54 @@ export function SplitApp({ route }: { route: RouteKey }) {
   const runDrop = (r: PdfRead): DropOutcome => {
     const p = prefill125(r)
     if (!p.count) return { count: 0, unmatched: p.unmatched, ambiguous: p.ambiguous }
-    noPersist.current = true
+    // Answers filled from a dropped PDF are saved under the same rules as typed answers (draft + cross-app store).
     const d = { ...latest.current, ...p.values }
     extName.current = lastName.current = d.businessName ?? ''
     marks.current = Object.keys(p.values)
     setRestore(x => ({ key: x.key + 1, defaults: d })); setVals(d)
     return { count: p.count, unmatched: p.unmatched, ambiguous: p.ambiguous }
+  }
+
+  // "Clear my answers" (shared computers): clears this form's saved draft, the answers on screen and the cross-app carry-over.
+  const clearAll = () => {
+    const key = activeDraftCustomerKey(DRAFT_NAMES.acord125)
+    clearActiveDraft(DRAFT_NAMES.acord125, { clearShared: true }); if (key) clearSharedForCustomer(key)
+    hydrateShared(null); clearShared()
+    marks.current = []; extName.current = ''; lastName.current = ''; nameEdited.current = false
+    setVals({}); setRestore(r => ({ key: r.key + 1, defaults: {} }))
+    setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
+  }
+  // After a CONFIRMED complete send: clear the draft and the cross-app shared store; a partial send keeps the draft.
+  // No remount here: QuoteForm has already cleared its own answers and is showing the thank-you message.
+  const onSent = (mode?: 'complete' | 'partial') => {
+    if (mode !== 'complete') return
+    const key = activeDraftCustomerKey(DRAFT_NAMES.acord125)
+    clearActiveDraft(DRAFT_NAMES.acord125, { clearShared: true }); if (key) clearSharedForCustomer(key)
+    hydrateShared(null); clearShared()
+    marks.current = []; extName.current = ''; lastName.current = ''
+    setVals({}); setRestore(r => ({ ...r, defaults: {} }))
+    setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
+  }
+  // Staff: pick another saved draft, or start a new blank one (never overwrites an old draft, never borrows another customer's answers).
+  const continueDraft = (id: string) => {
+    try {
+      const d = switchToDraft<Flat>(DRAFT_NAMES.acord125, id)
+      if (!d) return
+      const dd = mergedForDraft({ ...(d.data && typeof d.data === 'object' ? d.data : {}) }, d.shared)
+      marks.current = []; nameEdited.current = false
+      extName.current = lastName.current = dd.businessName ?? ''
+      setVals(dd); setRestore(r => ({ key: r.key + 1, defaults: dd }))
+      setSavedAt(d.updated); setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
+    } catch { /* ignore */ }
+  }
+  const startNew = () => {
+    try {
+      startNewDraft(DRAFT_NAMES.acord125)
+      hydrateShared(null); clearShared()
+      marks.current = []; extName.current = ''; lastName.current = ''; nameEdited.current = false
+      setVals({}); setRestore(r => ({ key: r.key + 1, defaults: {} }))
+      setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
+    } catch { /* ignore */ }
   }
 
   // focusing a left field jumps the right pane to the page that field prints on (when that page belongs to this route)
@@ -168,6 +235,7 @@ export function SplitApp({ route }: { route: RouteKey }) {
               </aside>
             )}
           </div>
+          <DraftBar drafts={drafts} savedAt={savedAt} onContinue={continueDraft} onStartNew={startNew} />
           <QuoteForm
             key={restore.key}
             formName={FORM_NAME}
@@ -185,7 +253,9 @@ export function SplitApp({ route }: { route: RouteKey }) {
             disabled={!CONNECTED}
             disabledMessage="Not connected: your answers are complete and valid, but this build has no leads endpoint, so nothing was sent."
             classes={FORM_CLASSES}
+            onSuccess={onSent}
           />
+          <ClearAnswers onClear={clearAll} />
         </section>
         <section className="right" id="preview" aria-label="ACORD form pages">
           <AcordPane pages={R.pages} page={page} onPage={setPage} items={items} focusField={focus} title={R.title} />

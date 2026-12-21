@@ -14,8 +14,9 @@ import {
   GL_PERSONAL_ADV, GL_RENTED_PREMISES, GL_MEDICAL_EXPENSE, LOSS_LINES, OTHER_COVERAGES, SAFETY_ELEMENTS, POOL_FEATURES,
   RENT_EQUIPMENT_TYPES, TERMINATION_REASONS, YN_QUESTIONS, GENERAL_DETAILS, QUESTIONS_WITH_EXPLAIN, EXPLAIN_MAX,
   EXPLAIN_DEFAULT_MAX, MAX_LEN, SELECT_OPTIONS, detailName, emptyQuote, fieldsFor, ynKeysFor, resolveOptions,
-  sanitizeYn, validateQuote, oneYearAfter, type Flat, type QuoteOptions,
+  sanitizeYn, validateQuote, oneYearAfter, labelFor, type Flat, type QuoteOptions,
 } from '@/lib/quote/quoteSpec'
+import { PARTIAL_MESSAGE, statusFields, type SubmissionStatus } from '@/lib/partial'
 
 export interface PrefaceQuestion {
   /** posted as `_info_<name>` */
@@ -65,7 +66,8 @@ export interface QuoteFormProps {
   disabledMessage?: string
   successMessage?: string
   errorMessage?: string
-  onSuccess?: () => void
+  /** Called after a CONFIRMED successful send; 'partial' = the visitor chose "Send what I have" before the form was complete. */
+  onSuccess?: (mode: SubmissionStatus) => void
   classes?: Partial<typeof DEFAULT_CLASSES>
 }
 
@@ -97,6 +99,7 @@ export function QuoteForm(props: QuoteFormProps) {
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<'idle' | 'ok' | 'bad'>('idle')
   const [message, setMessage] = useState('')
+  const [partialOpen, setPartialOpen] = useState(false)
   // Attribution (old AeoFields): traffic_source = utm_source | ref | referrer hostname | 'direct'; landing_url = full href. Client-only.
   const attribution = props.attribution !== false
   const attr = useRef({ traffic_source: '', landing_url: '' })
@@ -117,6 +120,18 @@ export function QuoteForm(props: QuoteFormProps) {
   const errors = useMemo(() => validateQuote(sanitizeYn(v), new Date(), opts), [v, props.options, props.tradeTypeOptions]) // eslint-disable-line react-hooks/exhaustive-deps
   const pfErrors: Record<string, string> = {}
   for (const q of prefaceQs) if (q.required && !(pf[q.name] ?? '').trim()) pfErrors[`_info_${q.name}`] = `${q.label} is required`
+  // Partial submissions (host 131 + 132): split validation into missing answers and typed values that failed a format check.
+  const allErrors: Record<string, string> = { ...errors, ...pfErrors }
+  const valueOf = (k: string) => (k.startsWith('_info_') ? pf[k.slice(6)] : v[k])
+  const errKeys = Object.keys(allErrors)
+  const missingKeys = errKeys.filter(k => (valueOf(k) ?? '').trim() === '')
+  const invalidKeys = errKeys.filter(k => (valueOf(k) ?? '').trim() !== '')
+  const nameGiven = `${(v.firstName ?? '').trim()} ${(v.lastName ?? '').trim()}`.trim() !== ''
+  const anyContactTyped = (v.phone ?? '').trim() !== '' || (v.email ?? '').trim() !== ''
+  const missingLabelOf = (k: string) => {
+    if (k.startsWith('_info_')) { const q = prefaceQs.find(x => `_info_${x.name}` === k); return q ? q.label : k.slice(6) }
+    return labelFor(k)
+  }
 
   const set = (name: string, value: string) =>
     setV(prev => ({
@@ -259,18 +274,8 @@ export function QuoteForm(props: QuoteFormProps) {
     return <div key={`yn-${key}`} className="space-y-2">{out}</div>
   }
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const all = Object.fromEntries([...Object.keys(errors), ...Object.keys(pfErrors)].map(k => [k, true]))
-    if (Object.keys(all).length) {
-      setTouched(t => ({ ...t, ...all }))
-      setStatus('bad'); setMessage('Please complete the highlighted fields.')
-      return
-    }
-    if (props.disabled) {
-      setStatus('bad'); setMessage(props.disabledMessage ?? 'Not connected: this build has no leads endpoint, so nothing was sent.')
-      return
-    }
+  // Sends the form: 'complete' (all answers present) or 'partial' (the visitor chose "Send what I have").
+  const sendNow = async (mode: SubmissionStatus) => {
     setBusy(true); setStatus('idle')
     try {
       const data = sanitizeYn({ ...v })
@@ -287,6 +292,7 @@ export function QuoteForm(props: QuoteFormProps) {
       for (const [k, x] of Object.entries(props.infoFilter ? props.infoFilter(pf) : pf)) if (x !== '' && !(`_info_${k}` in payload)) payload[`_info_${k}`] = x
       if (attribution) { payload.traffic_source = attr.current.traffic_source; payload.landing_url = attr.current.landing_url }
       Object.assign(payload, props.extraFields ?? {})
+      Object.assign(payload, statusFields(mode, mode === 'partial' ? missingKeys.map(missingLabelOf) : []))
       const json = props.format === 'json'
       const urlenc = (to: string) => fetch(to, {
         method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -307,12 +313,51 @@ export function QuoteForm(props: QuoteFormProps) {
         const res = await urlenc(props.endpoint)
         if (!res.ok) throw new Error(String(res.status)) // fetch resolves on 4xx/5xx: status says whether the lead was taken
       }
-      setStatus('ok'); setMessage(props.successMessage ?? 'Thank you. We received your quote request and will be in touch within 24 hours.')
-      setV({ ...emptyQuote(), ...(props.defaults as Flat) }); setPf({}); setTouched({})
-      props.onSuccess?.()
+      if (mode === 'partial') {
+        // A partial send KEEPS the draft and the answers on screen so the visitor can come back, finish and send again.
+        setStatus('ok'); setMessage(PARTIAL_MESSAGE); setPartialOpen(false)
+      } else {
+        setStatus('ok'); setMessage(props.successMessage ?? 'Thank you. We received your quote request and will be in touch within 24 hours.')
+        setV(emptyQuote()); setPf({}); setTouched({}); setPartialOpen(false)
+        props.onSuccess?.('complete')
+      }
     } catch {
+      // Failed send / lost connection: every answer stays, the draft stays (nothing is cleared unless the send was confirmed).
       setStatus('bad'); setMessage(props.errorMessage ?? 'Something went wrong. Please call us or try again.')
     } finally { setBusy(false) }
+  }
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const all = Object.fromEntries(Object.keys(allErrors).map(k => [k, true]))
+    if (!nameGiven) {
+      setTouched(t => ({ ...t, ...all, firstName: true, lastName: true, phone: true, email: true }))
+      setPartialOpen(false); setStatus('bad')
+      setMessage('Please add your name, and a phone number or an email so we can reach you.')
+      return
+    }
+    if (!anyContactTyped) {
+      setTouched(t => ({ ...t, ...all, phone: true, email: true }))
+      setPartialOpen(false); setStatus('bad')
+      setMessage('Please add a phone number or an email so we can reach you.')
+      return
+    }
+    if (invalidKeys.length) {
+      setTouched(t => ({ ...t, ...all }))
+      setPartialOpen(false); setStatus('bad'); setMessage(`Please correct the ${invalidKeys.length} highlighted answer${invalidKeys.length === 1 ? '' : 's'}.`)
+      return
+    }
+    if (props.disabled) {
+      setStatus('bad'); setMessage(props.disabledMessage ?? 'Not connected: this build has no leads endpoint, so nothing was sent.')
+      return
+    }
+    if (missingKeys.length) {
+      // Do not block and do not send yet: say how many answers are missing and offer the two choices.
+      setTouched(t => ({ ...t, ...all }))
+      setStatus('idle'); setMessage(''); setPartialOpen(true)
+      return
+    }
+    await sendNow('complete')
   }
 
   return (
@@ -331,14 +376,14 @@ export function QuoteForm(props: QuoteFormProps) {
       )}
 
       <section className={C.section}>
-        <h3 className={C.heading}>Your business</h3>
+        <h3 className={C.heading}>Customer&apos;s business</h3>
         <div className={C.grid}>
-          {text('firstName', 'First name')}{text('lastName', 'Last name')}
+          {text('firstName', 'Customer first name')}{text('lastName', 'Customer last name')}
           {text('businessName', 'Business name')}{text('dba', 'DBA (if any)', { required: false })}
           {select('entityType', 'Business entity', ENTITY_TYPES)}
           {text('businessStartDate', 'Date business started', { type: 'date' })}
           {opts.fein && text('fein', 'FEIN (XX-XXXXXXX)', { ph: '00-0000000' })}
-          {text('email', 'Email', { type: 'email' })}{text('phone', 'Phone', { type: 'tel' })}
+          {text('email', 'Customer email', { type: 'email' })}{text('phone', 'Customer phone', { type: 'tel' })}
         </div>
       </section>
 
@@ -430,6 +475,13 @@ export function QuoteForm(props: QuoteFormProps) {
         </section>
       )}
 
+      {partialOpen && missingKeys.length > 0 && (
+        <div className="q-partial" role="status" data-testid="partial-prompt">
+          <p><b>{missingKeys.length} answer{missingKeys.length === 1 ? '' : 's'} still missing.</b> Keep filling in, or send what you have now.</p>
+          <button type="button" className={C.button} data-testid="send-partial" disabled={busy} onClick={() => void sendNow('partial')}>Send what I have</button>{' '}
+          <button type="button" className="q-linkbtn" data-testid="keep-filling" disabled={busy} onClick={() => setPartialOpen(false)}>Keep filling in</button>
+        </div>
+      )}
       {status !== 'idle' && <div className={status === 'ok' ? C.ok : C.bad} role="alert">{message}</div>}
       <button type="submit" disabled={busy} className={C.button}>{busy ? 'Sending...' : 'Request my quote'}</button>
     </form>
