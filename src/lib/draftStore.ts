@@ -43,8 +43,8 @@ export function isSensitiveKey(k: string): boolean { return SENSITIVE_KEY_RE.tes
 
 export type SharedSnapshot = { agency: Record<string, string>; owners: { name: string; title: string }[]; contact: { name: string; title: string } }
 export type DraftMeta = { id: string; title: string; updated: number; active: boolean }
-export type LoadedDraft<T = unknown> = { id: string; updated: number; title: string; data: T; shared: SharedSnapshot | null }
-type DraftRecord = { id: string; updated: number; title: string; data: unknown; shared?: SharedSnapshot; sharedKey?: string }
+export type LoadedDraft<T = unknown> = { id: string; updated: number; title: string; data: T; shared: SharedSnapshot | null; cleared: string[] }
+type DraftRecord = { id: string; updated: number; title: string; data: unknown; shared?: SharedSnapshot; sharedKey?: string; cleared?: string[] }
 type GroupStore = { v: number; activeId: string; drafts: DraftRecord[] }
 type Envelope = { v: number; ts: number; data: unknown }
 type SharedEntry = { shared: SharedSnapshot; updated: number }
@@ -539,7 +539,7 @@ function resolveShared(rec: DraftRecord): SharedSnapshot | null {
 function hydrateRecord<T>(group: string, rec: DraftRecord): LoadedDraft<T> {
   const sens = loadSensitive(group, rec.id)
   const data = sens ? mergeSensitive(rec.data, sens) : rec.data
-  return { id: rec.id, updated: rec.updated, title: rec.title, data: data as T, shared: resolveShared(rec) }
+  return { id: rec.id, updated: rec.updated, title: rec.title, data: data as T, shared: resolveShared(rec), cleared: rec.cleared ?? [] }
 }
 
 /** List saved drafts of a form group, newest first (title = business name, updated = last saved, active flag by THIS tab's active draft). */
@@ -617,8 +617,11 @@ export function startNewDraft(group: string): string {
 /**
  * Save the active draft (creating it if the active id is new). Sensitive keys are diverted to sessionStorage for this draft only.
  * sharedPatch (agency / owners / contact) is merged into this draft's snapshot and into the per-customer shared entry.
+ * `cleared` replaces THIS draft's list of keys the user emptied (host 021 B5): emptied answers are dropped from the saved
+ * data, so the per-customer shared snapshot would refill them on the next load. The list lives on the draft record, so
+ * THIS form remembers the emptying while a NEW draft for the same customer still prefills from the shared snapshot.
  */
-export function saveActiveDraft(group: string, data: unknown, opts?: { sharedPatch?: Partial<SharedSnapshot> }): { id: string; ts: number; title: string } | null {
+export function saveActiveDraft(group: string, data: unknown, opts?: { sharedPatch?: Partial<SharedSnapshot>; cleared?: string[] }): { id: string; ts: number; title: string } | null {
   ensureMigrated()
   const store = readGroup(group)
   // Copy-on-write fork (host 019 A3/A4): a tab that opened as a DUPLICATE of another live tab's draft shares the
@@ -651,6 +654,11 @@ export function saveActiveDraft(group: string, data: unknown, opts?: { sharedPat
   rec.updated = now
   rec.title = title
   if (opts?.sharedPatch) rec.shared = mergeShared(rec.shared, opts.sharedPatch)
+  if (opts && Array.isArray(opts.cleared)) {
+    const cleared = [...new Set(opts.cleared.filter(k => typeof k === 'string' && k !== ''))]
+    if (cleared.length) rec.cleared = cleared
+    else delete rec.cleared
+  }
   if (key) rec.sharedKey = key
   const ok = writeGroup(group, store)
   saveSensitive(group, id, data, now)

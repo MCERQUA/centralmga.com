@@ -59,6 +59,8 @@ export function Acord130App() {
   const restoredPending = useRef(false) // a saved draft was restored at load but its answers are not in the form state yet
   const restoredRef = useRef<{ v: Flat; counts: Counts } | null>(null) // exactly what the restore put in the form
   const editedSinceRestore = useRef(false) // one-way latch: once the form has EVER differed from the restored snapshot, every later change saves (including a change back to the restored value); a fresh restore resets it
+  const clearedRef = useRef<Set<string>>(new Set()) // keys THIS draft's user emptied (host 021 B5): the shared store never refills them on this form
+  const isSeedable130 = (k: string) => AGENCY_KEYS.includes(k) || k === 'ownerName1' || k === 'ownerTitleRelationship1'
   const leftRef = useRef<HTMLElement>(null)
   const [marks, setMarks] = useState<string[]>([])
 
@@ -71,11 +73,12 @@ export function Acord130App() {
     owners: Array.from({ length: cnt.owners }, (_, i) => { const k = ownerKeys(i + 1); return { name: (vv[k.name] ?? '').trim(), title: (vv[k.title] ?? '').trim() } }),
   })
   // Carry-over from the other apps (editable, never overwrites an answer already here): agency information, and the person typed on 125 / 131 as owner / officer 1.
+  // A key the user emptied on THIS draft is never seeded again (B5), even if another draft re-shares the value.
   const seededFor = (baseV: Flat): Flat => {
     const sh = loadShared(), seed: Flat = {}
-    for (const k of AGENCY_KEYS) if (!(baseV[k] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[k] = sh.agency[k]
+    for (const k of AGENCY_KEYS) if (!clearedRef.current.has(k) && !(baseV[k] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[k] = sh.agency[k]
     const p = firstPerson({ ...sh, owners: [] })
-    if (p && !(baseV.ownerName1 ?? '').trim()) { seed.ownerName1 = p.name; if (!(baseV.ownerTitleRelationship1 ?? '').trim() && TITLES.includes(p.title)) seed.ownerTitleRelationship1 = p.title }
+    if (p && !clearedRef.current.has('ownerName1') && !(baseV.ownerName1 ?? '').trim()) { seed.ownerName1 = p.name; if (!clearedRef.current.has('ownerTitleRelationship1') && !(baseV.ownerTitleRelationship1 ?? '').trim() && TITLES.includes(p.title)) seed.ownerTitleRelationship1 = p.title }
     return { ...baseV, ...seed }
   }
   useEffect(() => {
@@ -88,6 +91,7 @@ export function Acord130App() {
         const active = loadActiveDraft<{ v: Flat; counts: Counts }>(DRAFT_130)
         setDrafts(listDraftMetas(DRAFT_130))
         hydrateShared(active?.shared ?? null)
+        clearedRef.current = new Set(active?.cleared ?? [])
         if (active && active.data && active.data.v && typeof active.data.v === 'object') {
           const base = seededFor({ ...active.data.v })
           const cnt = fixCnt(active.data.counts)
@@ -122,7 +126,7 @@ export function Acord130App() {
     try {
       const keep = Object.fromEntries(Object.entries(v).filter(([k, x]) => x !== '' && x !== undefined))
       if (Object.keys(keep).length || counts.owners > 1 || counts.classes > 1 || counts.prior > 1) {
-        const res = saveActiveDraft(DRAFT_130, { v: keep, counts }, { sharedPatch: sharedPatchOf(v, counts) })
+        const res = saveActiveDraft(DRAFT_130, { v: keep, counts }, { sharedPatch: sharedPatchOf(v, counts), cleared: Array.from(clearedRef.current) })
         setSavedAt(res ? res.ts : null); setDrafts(listDraftMetas(DRAFT_130))
       } else {
         clearActiveDraft(DRAFT_130, { clearShared: true }); hydrateShared(null)
@@ -181,6 +185,11 @@ export function Acord130App() {
       }
       if (name === 'physicalState' && (!prev.workStates || prev.workStates === prev.physicalState)) n.workStates = val
       if (name === 'desiredEffectiveDate' && (!prev.desiredExpirationDate || prev.desiredExpirationDate === oneYearAfter(prev.desiredEffectiveDate ?? ''))) n.desiredExpirationDate = oneYearAfter(val)
+      // B5: remember that the user emptied a carry-over key, so no reload reseeds it; re-typing clears the memory.
+      if (isSeedable130(name)) {
+        if ((prev[name] ?? '').trim() !== '' && (n[name] ?? '').trim() === '') clearedRef.current.add(name)
+        else if ((n[name] ?? '').trim() !== '') clearedRef.current.delete(name)
+      }
       return n
     })
   }, [])
@@ -291,6 +300,7 @@ export function Acord130App() {
 
   // "Clear my answers" (shared computers): clears the current saved draft, the answers on screen and its cross-app carry-over.
   const clearAll = () => {
+    clearedRef.current = new Set()
     const key = activeDraftCustomerKey(DRAFT_130)
     clearActiveDraft(DRAFT_130, { clearShared: true }); if (key) clearSharedForCustomer(key)
     hydrateShared(null); clearShared()
@@ -305,6 +315,7 @@ export function Acord130App() {
       const d = switchToDraft<{ v: Flat; counts: Counts }>(DRAFT_130, id)
       if (!d) return
       hydrateShared(d.shared)
+      clearedRef.current = new Set(d.cleared ?? [])
       const base = seededFor({ ...(d.data?.v ?? {}) })
       const cnt = fixCnt(d.data?.counts)
       dirty.current = false
@@ -318,6 +329,7 @@ export function Acord130App() {
       startNewDraft(DRAFT_130)
       hydrateShared(null); clearShared()
       dirty.current = false
+      clearedRef.current = new Set() // a new draft: nothing emptied in it yet
       restoredRef.current = null; editedSinceRestore.current = false // nothing is restored any more
       setV({}); setCounts({ owners: 1, classes: 1, prior: 1 }); setTouched({}); setMarks([]); setPartialOpen(false); setStatus('idle'); setMessage('')
       setSavedAt(null); setDrafts(listDraftMetas(DRAFT_130))

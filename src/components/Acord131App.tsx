@@ -48,17 +48,20 @@ export function Acord131App() {
   const restoredPending = useRef(false) // a saved draft was restored at load but its answers are not in the form state yet
   const restoredRef = useRef<{ v: Flat } | null>(null) // exactly what the restore put in the form
   const editedSinceRestore = useRef(false) // one-way latch: once the form has EVER differed from the restored snapshot, every later change saves (including a change back to the restored value); a fresh restore resets it
+  const clearedRef = useRef<Set<string>>(new Set()) // keys THIS draft's user emptied (host 021 B5): the shared store never refills them on this form
+  const isSeedable131 = (k: string) => AGENCY_KEYS.includes(k) || k === 'name'
 
   const sharedPatchOf = (vv: Flat): Partial<SharedSnapshot> => {
     const nm = (vv.name ?? '').trim()
     return { agency: Object.fromEntries(AGENCY_KEYS.map(k => [k, vv[k] ?? ''])), ...(nm ? { contact: { name: nm, title: '' } } : {}) }
   }
   // Carry-over from the other apps (editable, never overwrites an answer already here): agency information and the owner / officer named on the 130.
+  // A key the user emptied on THIS draft is never seeded again (B5), even if another draft re-shares the value.
   const seededFor = (baseV: Flat): Flat => {
     const sh = loadShared(), seed: Flat = {}
-    for (const k of AGENCY_KEYS) if (!(baseV[k] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[k] = sh.agency[k]
+    for (const k of AGENCY_KEYS) if (!clearedRef.current.has(k) && !(baseV[k] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[k] = sh.agency[k]
     const p = firstPerson(sh)
-    if (p && !(baseV.name ?? '').trim()) seed.name = p.name
+    if (p && !clearedRef.current.has('name') && !(baseV.name ?? '').trim()) seed.name = p.name
     return { ...baseV, ...seed }
   }
   useEffect(() => {
@@ -71,6 +74,7 @@ export function Acord131App() {
         const active = loadActiveDraft<{ v: Flat }>(DRAFT_131)
         setDrafts(listDraftMetas(DRAFT_131))
         hydrateShared(active?.shared ?? null)
+        clearedRef.current = new Set(active?.cleared ?? [])
         if (active && active.data && active.data.v && typeof active.data.v === 'object') {
           const base = seededFor({ ...active.data.v })
           // Restoring must never overwrite something the visitor has already typed.
@@ -102,7 +106,7 @@ export function Acord131App() {
     try {
       const keep = Object.fromEntries(Object.entries(v).filter(([, x]) => x !== '' && x !== undefined))
       if (Object.keys(keep).length) {
-        const res = saveActiveDraft(DRAFT_131, { v: keep }, { sharedPatch: sharedPatchOf(v) })
+        const res = saveActiveDraft(DRAFT_131, { v: keep }, { sharedPatch: sharedPatchOf(v), cleared: Array.from(clearedRef.current) })
         setSavedAt(res ? res.ts : null); setDrafts(listDraftMetas(DRAFT_131))
       } else {
         clearActiveDraft(DRAFT_131, { clearShared: true }); hydrateShared(null)
@@ -128,6 +132,11 @@ export function Acord131App() {
   const set = useCallback((name: string, val: string) => {
     setStatus('idle'); dirty.current = true
     setV(prev => {
+      // B5: remember that the user emptied a carry-over key, so no reload reseeds it; re-typing clears the memory.
+      if (isSeedable131(name)) {
+        if ((prev[name] ?? '').trim() !== '' && val.trim() === '') clearedRef.current.add(name)
+        else if (val.trim() !== '') clearedRef.current.delete(name)
+      }
       const n = { ...prev, [name]: val }
       if (name === 'umbrella effective date' && (!prev['umbrella expiration date'] || prev['umbrella expiration date'] === oneYearAfter(prev['umbrella effective date'] ?? ''))) n['umbrella expiration date'] = oneYearAfter(val)
       for (const t of TERMS) if (name === termFrom(t) && (!prev[termTo(t)] || prev[termTo(t)] === oneYearAfter(prev[termFrom(t)] ?? ''))) n[termTo(t)] = oneYearAfter(val)
@@ -242,6 +251,7 @@ export function Acord131App() {
     clearActiveDraft(DRAFT_131, { clearShared: true }); if (key) clearSharedForCustomer(key)
     hydrateShared(null); clearShared()
     dirty.current = false
+    clearedRef.current = new Set() // nothing is restored any more
     restoredRef.current = null; editedSinceRestore.current = false // nothing is restored any more
     setV({}); setTouched({}); setStatus('idle'); setMessage(''); setPartialOpen(false)
     setSavedAt(null); setDrafts(listDraftMetas(DRAFT_131))
@@ -252,6 +262,7 @@ export function Acord131App() {
       const d = switchToDraft<{ v: Flat }>(DRAFT_131, id)
       if (!d) return
       hydrateShared(d.shared)
+      clearedRef.current = new Set(d.cleared ?? [])
       const base = seededFor({ ...(d.data?.v ?? {}) })
       dirty.current = false
       restoredRef.current = { v: base }; editedSinceRestore.current = false // a fresh restore: the latch resets
@@ -264,6 +275,7 @@ export function Acord131App() {
       startNewDraft(DRAFT_131)
       hydrateShared(null); clearShared()
       dirty.current = false
+      clearedRef.current = new Set() // a new draft: nothing emptied in it yet
       restoredRef.current = null; editedSinceRestore.current = false // nothing is restored any more
       setV({}); setTouched({}); setPartialOpen(false); setStatus('idle'); setMessage('')
       setSavedAt(null); setDrafts(listDraftMetas(DRAFT_131))

@@ -49,17 +49,20 @@ export function SplitApp({ route }: { route: RouteKey }) {
   const nameEdited = useRef(false) // 126/140 only: the user typed their own name here, so never overwrite it
   const chan = useRef<BroadcastChannel | null>(null)
   const latest = useRef<Flat>({})
+  const clearedRef = useRef<Set<string>>(new Set()) // keys THIS draft's user emptied (host 021 B5): the shared store never refills them on this form
+  const SEEDABLE_125 = ['firstName', 'lastName', ...AGENCY_KEYS.map(k => `_info_${k}`)]
   const leftRef = useRef<HTMLElement>(null)
   const marks = useRef<string[]>([])
 
   // Restore the active draft across refresh, tab close and browser restart (localStorage, 30-day expiry, several drafts per form; old sessionStorage draft moved over once).
   // Carry-over from the other apps (never overwrites an answer already here): agency information and the contact, only for the SAME customer name.
+  // A key the user emptied on THIS draft is never seeded again (B5), even if another draft re-shares the value.
   const mergedForDraft = (d: Flat, sharedSnap: SharedSnapshot | null): Flat => {
     hydrateShared(sharedSnap)
     const sh = loadShared(), seed: Flat = {}
-    for (const k of AGENCY_KEYS) if (!(d[`_info_${k}`] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[`_info_${k}`] = sh.agency[k]
+    for (const k of AGENCY_KEYS) if (!clearedRef.current.has(`_info_${k}`) && !(d[`_info_${k}`] ?? '').trim() && (sh.agency[k] ?? '').trim()) seed[`_info_${k}`] = sh.agency[k]
     const p = firstPerson(sh)
-    if (p && !(d.firstName ?? '').trim() && !(d.lastName ?? '').trim()) {
+    if (p && !clearedRef.current.has('firstName') && !clearedRef.current.has('lastName') && !(d.firstName ?? '').trim() && !(d.lastName ?? '').trim()) {
       const nm = splitName(p.name); seed.firstName = nm.first; seed.lastName = nm.last
     }
     return { ...d, ...seed }
@@ -73,11 +76,13 @@ export function SplitApp({ route }: { route: RouteKey }) {
       try {
         const active = loadActiveDraft<Flat>(DRAFT_NAMES.acord125)
         setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
+        clearedRef.current = new Set(active?.cleared ?? [])
         if (active && active.data && typeof active.data === 'object') {
           const dd = mergedForDraft({ ...active.data }, active.shared)
           // Restoring must never overwrite something the visitor has already typed.
           for (const [k, x] of Object.entries(latest.current)) if ((x ?? '').trim() !== '') dd[k] = x
           extName.current = lastName.current = dd.businessName ?? ''
+          latest.current = dd // B5: the child emits its restored values before this component's latest-effect runs; keep the comparison state current so the restore is never read as the user emptying fields
           setRestore(r => ({ key: r.key + 1, defaults: dd })); setVals(dd); setSavedAt(active.updated)
         } else { hydrateShared(null); setSavedAt(null) }
       } catch { /* storage unavailable: still works, answers just do not carry */ }
@@ -96,6 +101,13 @@ export function SplitApp({ route }: { route: RouteKey }) {
       }
     }
     if (!loaded.current) return
+    // B5: remember that the user emptied a carry-over key (latest.current still holds the previous values here),
+    // so no reload reseeds it; re-typing clears the memory.
+    for (const k of SEEDABLE_125) {
+      const was = (latest.current[k] ?? '').trim(), now = (v[k] ?? '').trim()
+      if (was !== '' && now === '') clearedRef.current.add(k)
+      else if (now !== '') clearedRef.current.delete(k)
+    }
     try {
       const ag = Object.fromEntries(AGENCY_KEYS.map(k => [k, v[`_info_${k}`] ?? ''])), nm = `${v.firstName ?? ''} ${v.lastName ?? ''}`.trim()
       saveShared({ agency: ag, ...(nm ? { contact: { name: nm, title: '' } } : {}) })
@@ -107,7 +119,7 @@ export function SplitApp({ route }: { route: RouteKey }) {
       if (answered > 0) {
         const nm = `${v.firstName ?? ''} ${v.lastName ?? ''}`.trim()
         const patch: Partial<SharedSnapshot> = { agency: Object.fromEntries(AGENCY_KEYS.map(k => [k, v[`_info_${k}`] ?? ''])), ...(nm ? { contact: { name: nm, title: '' } } : {}) }
-        const res = saveActiveDraft(DRAFT_NAMES.acord125, keep, { sharedPatch: patch })
+        const res = saveActiveDraft(DRAFT_NAMES.acord125, keep, { sharedPatch: patch, cleared: Array.from(clearedRef.current) })
         if (res) { setSavedAt(res.ts) } else { setSavedAt(null) }
         setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
       } else {
@@ -152,16 +164,19 @@ export function SplitApp({ route }: { route: RouteKey }) {
     const d = { ...latest.current, ...p.values }
     extName.current = lastName.current = d.businessName ?? ''
     marks.current = Object.keys(p.values)
+    latest.current = d // same as the restore path: the child emits these values before the latest-effect runs
     setRestore(x => ({ key: x.key + 1, defaults: d })); setVals(d)
     return { count: p.count, unmatched: p.unmatched, ambiguous: p.ambiguous }
   }
 
   // "Clear my answers" (shared computers): clears this form's saved draft, the answers on screen and the cross-app carry-over.
   const clearAll = () => {
+    clearedRef.current = new Set()
     const key = activeDraftCustomerKey(DRAFT_NAMES.acord125)
     clearActiveDraft(DRAFT_NAMES.acord125, { clearShared: true }); if (key) clearSharedForCustomer(key)
     hydrateShared(null); clearShared()
     marks.current = []; extName.current = ''; lastName.current = ''; nameEdited.current = false
+    latest.current = {}
     setVals({}); setRestore(r => ({ key: r.key + 1, defaults: {} }))
     setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
   }
@@ -169,10 +184,12 @@ export function SplitApp({ route }: { route: RouteKey }) {
   // No remount here: QuoteForm has already cleared its own answers and is showing the thank-you message.
   const onSent = (mode?: 'complete' | 'partial') => {
     if (mode !== 'complete') return
+    clearedRef.current = new Set()
     const key = activeDraftCustomerKey(DRAFT_NAMES.acord125)
     clearActiveDraft(DRAFT_NAMES.acord125, { clearShared: true }); if (key) clearSharedForCustomer(key)
     hydrateShared(null); clearShared()
     marks.current = []; extName.current = ''; lastName.current = ''
+    latest.current = {}
     setVals({}); setRestore(r => ({ ...r, defaults: {} }))
     setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
   }
@@ -181,9 +198,11 @@ export function SplitApp({ route }: { route: RouteKey }) {
     try {
       const d = switchToDraft<Flat>(DRAFT_NAMES.acord125, id)
       if (!d) return
+      clearedRef.current = new Set(d.cleared ?? [])
       const dd = mergedForDraft({ ...(d.data && typeof d.data === 'object' ? d.data : {}) }, d.shared)
       marks.current = []; nameEdited.current = false
       extName.current = lastName.current = dd.businessName ?? ''
+      latest.current = dd // the child emits these before the latest-effect runs; keep the comparison state current
       setVals(dd); setRestore(r => ({ key: r.key + 1, defaults: dd }))
       setSavedAt(d.updated); setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
     } catch { /* ignore */ }
@@ -192,7 +211,9 @@ export function SplitApp({ route }: { route: RouteKey }) {
     try {
       startNewDraft(DRAFT_NAMES.acord125)
       hydrateShared(null); clearShared()
+      clearedRef.current = new Set() // a new draft: nothing emptied in it yet
       marks.current = []; extName.current = ''; lastName.current = ''; nameEdited.current = false
+      latest.current = {}
       setVals({}); setRestore(r => ({ key: r.key + 1, defaults: {} }))
       setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
     } catch { /* ignore */ }
