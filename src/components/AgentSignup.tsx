@@ -17,6 +17,14 @@ import {
 
 export const AGENT_FORM_NAME = 'agent-signup'
 const CONNECTED = LEADS_WEBHOOK_URL !== ''
+// FIX B helper: exact comparison against the state a restore put in the form (nothing user-typed yet).
+const sameFlat = (a: Record<string, string>, b: Record<string, string>): boolean => {
+  const ka = Object.keys(a), kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  for (const k of ka) if ((a[k] ?? '') !== (b[k] ?? '')) return false
+  return true
+}
+const sameArr = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i])
 const STATES = ['AL','AK','AZ','AR','CA','CO','CT','DE','DC','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY']
 const LINES = ['Commercial general liability', 'Workers compensation', 'Commercial property', 'Commercial auto', 'Umbrella / excess liability', 'Professional liability', 'Excess and surplus lines', 'Surety bonds', 'Other']
 
@@ -40,6 +48,8 @@ export function AgentSignup() {
   const [drafts, setDrafts] = useState<DraftMeta[]>([])
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const loaded = useRef(false)
+  const restoredPending = useRef(false) // a saved draft was restored at load but its answers are not in the form state yet
+  const restoredRef = useRef<{ v: V; states: string[]; lines: string[] } | null>(null) // exactly what the restore put in the form
   const set = (k: keyof V, x: string) => setV(p => ({ ...p, [k]: x }))
   const toggle = (arr: string[], x: string, put: (a: string[]) => void) => put(arr.includes(x) ? arr.filter(y => y !== x) : [...arr, x])
 
@@ -50,13 +60,18 @@ export function AgentSignup() {
       setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
       if (active && active.data) {
         const dd = active.data
+        const nextV: V = { ...EMPTY, ...(dd.v && typeof dd.v === 'object' ? dd.v : {}) }
         setV(prev => {
-          const next: V = { ...EMPTY, ...(dd.v && typeof dd.v === 'object' ? dd.v : {}) }
+          const next: V = { ...nextV }
           for (const k of Object.keys(next) as (keyof V)[]) if ((prev[k] ?? '').trim() !== '') next[k] = prev[k]
           return next
         })
-        if (Array.isArray(dd.states)) setStates(prev => prev.length ? prev : dd.states as string[])
-        if (Array.isArray(dd.lines)) setLines(prev => prev.length ? prev : dd.lines as string[])
+        const nextStates = Array.isArray(dd.states) ? dd.states : []
+        const nextLines = Array.isArray(dd.lines) ? dd.lines : []
+        if (nextStates.length) setStates(prev => prev.length ? prev : nextStates)
+        if (nextLines.length) setLines(prev => prev.length ? prev : nextLines)
+        restoredRef.current = { v: nextV, states: nextStates, lines: nextLines }
+        restoredPending.current = true
         setSavedAt(active.updated)
       } else setSavedAt(null)
     } catch { /* storage unavailable: still works */ }
@@ -64,6 +79,12 @@ export function AgentSignup() {
   }, [])
   useEffect(() => {
     if (!loaded.current) return
+    // FIX B: no save and no clear until the restored answers are in the form (the mount pass with an empty form
+    // deleted the saved draft on every load and re-created it under a new id, killing the other tab's pin).
+    if (restoredPending.current) { restoredPending.current = false; return }
+    // Still exactly the restored draft (nothing typed on this tab yet): save nothing and clear nothing.
+    const r = restoredRef.current
+    if (r && sameFlat(v, r.v) && sameArr(states, r.states) && sameArr(lines, r.lines)) return
     try {
       const any = Object.values(v).some(x => x.trim() !== '') || states.length > 0 || lines.length > 0
       if (any) {

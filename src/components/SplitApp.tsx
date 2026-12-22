@@ -17,7 +17,7 @@ import { ClearAnswers } from '@/components/ClearAnswers'
 import { DraftBar } from '@/components/DraftBar'
 import { AGENCY_KEYS, clearShared, firstPerson, hydrateShared, loadShared, saveShared, splitName, type Shared } from '@/lib/shared'
 import {
-  DRAFT_NAMES, activeDraftCustomerKey, clearActiveDraft, clearSharedForCustomer, draftCustomerKey, listDraftMetas, loadActiveDraft,
+  DRAFT_NAMES, activeDraftCustomerKey, activeDraftId, clearActiveDraft, clearSharedForCustomer, draftCustomerKey, listDraftMetas, loadActiveDraft,
   saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta, type SharedSnapshot,
 } from '@/lib/draftStore'
 
@@ -84,7 +84,7 @@ export function SplitApp({ route }: { route: RouteKey }) {
     if (loaded.current) {
       const nm = v.businessName ?? ''
       if (nm !== lastName.current) {
-        if (nm !== extName.current) { if (route !== '125') nameEdited.current = true; try { chan.current?.postMessage({ businessName: nm }) } catch { /* ignore */ } }
+        if (nm !== extName.current) { if (route !== '125') nameEdited.current = true; try { chan.current?.postMessage({ businessName: nm, draftId: activeDraftId(DRAFT_NAMES.acord125) }) } catch { /* ignore */ } }
         lastName.current = nm
       }
     }
@@ -112,18 +112,21 @@ export function SplitApp({ route }: { route: RouteKey }) {
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
     const ch = new BroadcastChannel('cmga-acord-name'); chan.current = ch
-    let pending: string | null = null
+    let pending: { name: string; draftId: string } | null = null
     const apply = () => {
       if (pending === null || route === '125' || nameEdited.current) { pending = null; return }
+      // Take the broadcast only when it is about THIS tab's draft: a rename in one tab must not rename another tab's customer.
+      const myId = activeDraftId(DRAFT_NAMES.acord125)
+      if (pending.draftId && myId && pending.draftId !== myId) { pending = null; return }
       const a = document.activeElement as HTMLElement | null
       if (a && a.closest('.left') && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return // never remount under the user's cursor; retried on blur/focus
-      const nm = pending; pending = null
+      const nm = pending.name; pending = null
       if (nm === (latest.current.businessName ?? '')) return
       extName.current = nm; lastName.current = nm
       const d = { ...latest.current, businessName: nm }
       setRestore(r => ({ key: r.key + 1, defaults: d })); setVals(d)
     }
-    ch.onmessage = e => { if (typeof e.data?.businessName === 'string') { pending = e.data.businessName; apply() } }
+    ch.onmessage = e => { if (typeof e.data?.businessName === 'string') { pending = { name: e.data.businessName, draftId: typeof e.data.draftId === 'string' ? e.data.draftId : '' }; apply() } }
     const again = () => apply()
     const later = () => { setTimeout(apply, 60) }
     window.addEventListener('focus', again); document.addEventListener('visibilitychange', again); window.addEventListener('pageshow', again); document.addEventListener('focusout', later)

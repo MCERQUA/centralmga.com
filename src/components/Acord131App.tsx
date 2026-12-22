@@ -22,6 +22,13 @@ import {
 
 const CONNECTED = LEADS_WEBHOOK_URL !== ''
 const png = (n: number) => `/acord/acord-131-p${String(n).padStart(2, '0')}.png`
+// FIX B helper: exact comparison against the state a restore put in the form (nothing user-typed yet).
+const sameFlat = (a: Flat, b: Flat): boolean => {
+  const ka = Object.keys(a), kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  for (const k of ka) if ((a[k] ?? '') !== (b[k] ?? '')) return false
+  return true
+}
 const GL = 'underlying general liability policy term'
 
 export function Acord131App() {
@@ -38,6 +45,8 @@ export function Acord131App() {
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const loaded = useRef(false)
   const dirty = useRef(false)   // only user edits are written to the cross-app store
+  const restoredPending = useRef(false) // a saved draft was restored at load but its answers are not in the form state yet
+  const restoredRef = useRef<{ v: Flat } | null>(null) // exactly what the restore put in the form
 
   const sharedPatchOf = (vv: Flat): Partial<SharedSnapshot> => {
     const nm = (vv.name ?? '').trim()
@@ -59,7 +68,10 @@ export function Acord131App() {
       if (active && active.data && active.data.v && typeof active.data.v === 'object') {
         const base = seededFor({ ...active.data.v })
         // Restoring must never overwrite something the visitor has already typed.
-        setV(prev => { const merged = { ...base }; for (const [k, x] of Object.entries(prev)) if ((x ?? '').trim() !== '') merged[k] = x; return merged })
+        const merged: Flat = { ...base }
+        setV(prev => { const m = { ...merged }; for (const [k, x] of Object.entries(prev)) if ((x ?? '').trim() !== '') m[k] = x; return m })
+        restoredRef.current = { v: merged }
+        restoredPending.current = true
         setSavedAt(active.updated)
       } else setSavedAt(null)
     } catch { /* storage unavailable: still works, answers just do not carry */ }
@@ -67,6 +79,12 @@ export function Acord131App() {
   }, [])
   useEffect(() => {
     if (!loaded.current) return
+    // FIX B: no save and no clear until the restored answers are in the form (the mount pass with an empty form
+    // deleted the saved draft on every load and re-created it under a new id, killing the other tab's pin).
+    if (restoredPending.current) { restoredPending.current = false; return }
+    // Still exactly the restored draft (nothing typed on this tab yet): save nothing and clear nothing.
+    const r = restoredRef.current
+    if (r && sameFlat(v, r.v)) return
     try {
       const keep = Object.fromEntries(Object.entries(v).filter(([, x]) => x !== '' && x !== undefined))
       if (Object.keys(keep).length) {

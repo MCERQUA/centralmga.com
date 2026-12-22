@@ -25,6 +25,10 @@ const SHARED_LIB_KEY = 'cmga-draft-v3-shared'
 const MIGRATED_FLAG = 'cmga-draft-v3:migrated'
 // Per-tab active draft id (sessionStorage): two tabs on one form keep their own active draft.
 const TAB_PREFIX = 'cmga-draft-v3-tab:'
+// Per-tab FRESH pin (sessionStorage): the pin was decided at load (or by "Start a new one") and its record does not
+// exist YET — its first save CREATES the record under the pinned id. A pin without the marker whose record is gone
+// is DEAD (another tab completed or removed that draft): its save gets a NEW id, never store.activeId.
+const TABFRESH_PREFIX = 'cmga-draft-v3-tabnew:'
 // One-time flag for sanitizeStoredSensitive (separate from MIGRATED_FLAG: browsers that already migrated still need the strip).
 const SANITIZED_FLAG = 'cmga-draft-v3:sanitized'
 // Old (v1) sessionStorage keys, moved over once by ensureMigrated().
@@ -196,6 +200,21 @@ function clearTabId(group: string): void {
   const ss = storageOf('session')
   if (!ss) return
   safe(() => ss.removeItem(TAB_PREFIX + group))
+}
+function markTabFresh(group: string): void {
+  const ss = storageOf('session')
+  if (!ss) return
+  safe(() => ss.setItem(TABFRESH_PREFIX + group, '1'))
+}
+function isTabFresh(group: string): boolean {
+  const ss = storageOf('session')
+  if (!ss) return false
+  return safe(() => ss.getItem(TABFRESH_PREFIX + group)) === '1'
+}
+function clearTabFresh(group: string): void {
+  const ss = storageOf('session')
+  if (!ss) return
+  safe(() => ss.removeItem(TABFRESH_PREFIX + group))
 }
 /** This tab's active draft id: the tab's pin when it has one, otherwise the store-wide last-saved id. */
 function resolveActiveId(group: string, store: GroupStore): string {
@@ -395,16 +414,27 @@ export function listDraftMetas(group: string): DraftMeta[] {
 }
 
 /** Load the active draft of a form group for THIS tab (localStorage answers + this tab's sessionStorage sensitive answers merged back).
- *  Pin-on-first-read: a tab with no pin adopts the store-wide active id and pins it, so later saves here cannot follow another tab's re-point. */
+ *  The tab's draft id is decided ONCE, at load: a draft that already exists is ADOPTED and pinned (a customer who closed
+ *  the browser gets the way back to the draft); with nothing to adopt the tab mints its OWN new id and pins it, so its
+ *  first save can never land in another tab's draft. A save never adopts store.activeId. */
 export function loadActiveDraft<T = unknown>(group: string): LoadedDraft<T> | null {
   ensureMigrated()
   const store = readGroup(group)
   let id = readTabId(group)
   if (!id) {
-    id = store.activeId
-    if (id) writeTabId(group, id)
+    const cand = store.activeId
+    if (cand && store.drafts.some(d => d.id === cand)) {
+      id = cand
+      writeTabId(group, id)
+      clearTabFresh(group)
+    } else {
+      writeTabId(group, newId())
+      markTabFresh(group)
+      return null
+    }
+  } else if (store.drafts.some(d => d.id === id)) {
+    clearTabFresh(group) // the pinned record exists: this pin is no longer "fresh"
   }
-  if (!id) return null
   const rec = store.drafts.find(d => d.id === id)
   if (!rec) return null
   return hydrateRecord<T>(group, rec)
@@ -419,6 +449,7 @@ export function switchToDraft<T = unknown>(group: string, id: string): LoadedDra
   store.activeId = id
   writeGroup(group, store)
   writeTabId(group, id)
+  clearTabFresh(group)
   return hydrateRecord<T>(group, rec)
 }
 
@@ -430,6 +461,7 @@ export function startNewDraft(group: string): string {
   store.activeId = id
   writeGroup(group, store)
   writeTabId(group, id)
+  markTabFresh(group) // no record yet: this tab's first save creates its own draft under this id
   return id
 }
 
@@ -440,15 +472,18 @@ export function startNewDraft(group: string): string {
 export function saveActiveDraft(group: string, data: unknown, opts?: { sharedPatch?: Partial<SharedSnapshot> }): { id: string; ts: number; title: string } | null {
   ensureMigrated()
   const store = readGroup(group)
-  // This tab's pin wins; the store-wide id is the fallback for a brand-new tab; a brand-new customer starts a fresh id.
-  // A pin whose record was already removed (another tab sharing the pin completed it) is dead: fall through instead of resurrecting it.
+  // This tab's pin wins. A pin whose record was already removed (another tab sharing the pin completed it) is DEAD:
+  // it gets a NEW id here, never store.activeId. A FRESH pin (decided at load / by "Start a new one", no record yet)
+  // creates its own record under the pinned id. With no pin at all this tab starts its own new draft — a save never
+  // adopts store.activeId. (sessionStorage unavailable: no pin can exist, so the old single-id behavior is kept.)
   let id = readTabId(group)
-  if (id && !store.drafts.some(d => d.id === id)) id = ''
-  if (!id) id = store.activeId || newId()
+  if (id && !store.drafts.some(d => d.id === id) && !isTabFresh(group)) id = ''
+  if (!id) id = storageOf('session') ? newId() : (store.activeId || newId())
   writeTabId(group, id)
   store.activeId = id
   let rec = store.drafts.find(d => d.id === id)
   if (!rec) { rec = { id, updated: 0, title: '', data: null }; store.drafts.push(rec) }
+  clearTabFresh(group) // the record now exists under this tab's pin
   const now = Date.now()
   const title = draftTitle(group, data)
   const key = draftCustomerKey(group, data)
@@ -491,10 +526,12 @@ export function clearActiveDraft(group: string, opts?: { clearShared?: boolean }
   const id = resolveActiveId(group, store)
   if (!id) return
   const rec = store.drafts.find(d => d.id === id)
+  if (!rec && isTabFresh(group)) return // this tab's own not-yet-saved id: nothing to clear, keep the tab's decided id
   store.drafts = store.drafts.filter(d => d.id !== id)
   if (store.activeId === id) store.activeId = ''
   writeGroup(group, store)
   clearTabId(group)
+  clearTabFresh(group)
   try { const ss = storageOf('session'); if (ss) ss.removeItem(sensKey(group, id)) } catch { /* ignore */ }
   if (opts?.clearShared && rec?.sharedKey) {
     const lib = readSharedLib()
@@ -516,6 +553,14 @@ export function sharedForCustomer(key: string): SharedSnapshot | null {
   ensureMigrated()
   const e = readSharedLib().entries[key]
   return e ? { ...e.shared } : null
+}
+
+/** This tab's active draft id (the id a save here would write into): tags cross-tab broadcasts so a rename in one
+ *  tab can be told from a rename in another tab's customer (SplitApp's name channel takes it only for the same draft). */
+export function activeDraftId(group: string): string {
+  ensureMigrated()
+  const store = readGroup(group)
+  return resolveActiveId(group, store)
 }
 
 /** The customer key stored on THIS tab's active draft (so a complete send can clear that customer's shared snapshot). */

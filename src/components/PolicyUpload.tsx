@@ -17,6 +17,8 @@ export const POLICY_FORM_NAME = 'policy-upload'
 type PV = { name: string; email: string; business_name: string }
 const EMPTY: PV = { name: '', email: '', business_name: '' }
 const anyFilled = (v: PV) => v.name.trim() !== '' || v.email.trim() !== '' || v.business_name.trim() !== ''
+// FIX B helper: exact comparison against the state a restore put in the form (nothing user-typed yet).
+const samePV = (a: PV, b: PV): boolean => a.name === b.name && a.email === b.email && a.business_name === b.business_name
 
 export function PolicyUpload({ route }: { route: string }) {
   const id = (k: string) => `pu-${route.replace(/\W/g, '')}-${k}`
@@ -26,6 +28,8 @@ export function PolicyUpload({ route }: { route: string }) {
   const [drafts, setDrafts] = useState<DraftMeta[]>([])
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const loaded = useRef(false)
+  const restoredPending = useRef(false) // a saved draft was restored at load but its answers are not in the form state yet
+  const restoredRef = useRef<PV | null>(null) // exactly what the restore put in the form
   const fileRef = useRef<HTMLInputElement>(null)
   const set = (k: keyof PV, x: string) => setVals(p => ({ ...p, [k]: x }))
 
@@ -36,12 +40,16 @@ export function PolicyUpload({ route }: { route: string }) {
       setDrafts(listDraftMetas(DRAFT_NAMES.policyUpload))
       if (active && active.data && typeof active.data === 'object') {
         const dd = active.data
+        const nextVals: PV = { ...EMPTY }
+        for (const k of ['name', 'email', 'business_name'] as const) if (nextVals[k].trim() === '' && typeof dd[k] === 'string') nextVals[k] = dd[k] as string
         setVals(prev => {
           const next = { ...prev }
           for (const k of ['name', 'email', 'business_name'] as const) if (next[k].trim() === '' && typeof dd[k] === 'string') next[k] = dd[k] as string
           return next
         })
         if ((['name', 'email', 'business_name'] as const).some(k => ((dd[k] as string | undefined) ?? '').trim() !== '')) setRestored(true)
+        restoredRef.current = nextVals
+        restoredPending.current = true
         setSavedAt(active.updated)
       } else setSavedAt(null)
     } catch { /* storage unavailable: still works */ }
@@ -49,6 +57,12 @@ export function PolicyUpload({ route }: { route: string }) {
   }, [])
   useEffect(() => {
     if (!loaded.current) return
+    // FIX B: no save and no clear until the restored answers are in the form (the mount pass with an empty form
+    // deleted the saved policy draft on every load and re-created it under a new id, killing the other tab's pin).
+    if (restoredPending.current) { restoredPending.current = false; return }
+    // Still exactly the restored draft (nothing typed on this tab yet): save nothing and clear nothing.
+    const r = restoredRef.current
+    if (r && samePV(vals, r)) return
     try {
       if (anyFilled(vals)) {
         const res = saveActiveDraft(DRAFT_NAMES.policyUpload, { name: vals.name, email: vals.email, business_name: vals.business_name })
