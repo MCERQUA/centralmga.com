@@ -18,7 +18,7 @@ import { DraftBar } from '@/components/DraftBar'
 import { AGENCY_KEYS, clearShared, firstPerson, hydrateShared, loadShared, saveShared, splitName, type Shared } from '@/lib/shared'
 import {
   DRAFT_NAMES, activeDraftCustomerKey, activeDraftId, clearActiveDraft, clearSharedForCustomer, draftCustomerKey, listDraftMetas, loadActiveDraft,
-  saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta, type SharedSnapshot,
+  resolveTabIdentity, saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta, type SharedSnapshot,
 } from '@/lib/draftStore'
 
 type Flat = Record<string, string>
@@ -65,18 +65,25 @@ export function SplitApp({ route }: { route: RouteKey }) {
     return { ...d, ...seed }
   }
   useEffect(() => {
-    try {
-      const active = loadActiveDraft<Flat>(DRAFT_NAMES.acord125)
-      setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
-      if (active && active.data && typeof active.data === 'object') {
-        const dd = mergedForDraft({ ...active.data }, active.shared)
-        // Restoring must never overwrite something the visitor has already typed.
-        for (const [k, x] of Object.entries(latest.current)) if ((x ?? '').trim() !== '') dd[k] = x
-        extName.current = lastName.current = dd.businessName ?? ''
-        setRestore(r => ({ key: r.key + 1, defaults: dd })); setVals(dd); setSavedAt(active.updated)
-      } else { hydrateShared(null); setSavedAt(null) }
-    } catch { /* storage unavailable: still works, answers just do not carry */ }
-    loaded.current = true
+    let alive = true
+    void (async () => {
+      // Decide this tab's identity FIRST (a duplicated tab must fork before anything loads; never blocks the form).
+      try { await resolveTabIdentity(DRAFT_NAMES.acord125) } catch { /* never break a form */ }
+      if (!alive) return
+      try {
+        const active = loadActiveDraft<Flat>(DRAFT_NAMES.acord125)
+        setDrafts(listDraftMetas(DRAFT_NAMES.acord125))
+        if (active && active.data && typeof active.data === 'object') {
+          const dd = mergedForDraft({ ...active.data }, active.shared)
+          // Restoring must never overwrite something the visitor has already typed.
+          for (const [k, x] of Object.entries(latest.current)) if ((x ?? '').trim() !== '') dd[k] = x
+          extName.current = lastName.current = dd.businessName ?? ''
+          setRestore(r => ({ key: r.key + 1, defaults: dd })); setVals(dd); setSavedAt(active.updated)
+        } else { hydrateShared(null); setSavedAt(null) }
+      } catch { /* storage unavailable: still works, answers just do not carry */ }
+      loaded.current = true
+    })()
+    return () => { alive = false }
   }, [])
   const onValues = useCallback((v: Flat) => {
     setVals(v)

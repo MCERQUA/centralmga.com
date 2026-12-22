@@ -12,7 +12,7 @@ import { DraftBar } from '@/components/DraftBar'
 import { PARTIAL_MESSAGE, statusFields, type SubmissionStatus } from '@/lib/partial'
 import {
   DRAFT_NAMES, activeDraftCustomerKey, clearActiveDraft, clearSharedForCustomer, listDraftMetas, loadActiveDraft,
-  saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta,
+  resolveTabIdentity, saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta,
 } from '@/lib/draftStore'
 
 export const AGENT_FORM_NAME = 'agent-signup'
@@ -50,41 +50,55 @@ export function AgentSignup() {
   const loaded = useRef(false)
   const restoredPending = useRef(false) // a saved draft was restored at load but its answers are not in the form state yet
   const restoredRef = useRef<{ v: V; states: string[]; lines: string[] } | null>(null) // exactly what the restore put in the form
+  const editedSinceRestore = useRef(false) // one-way latch: once the form has EVER differed from the restored snapshot, every later change saves (including a change back to the restored value); a fresh restore resets it
   const set = (k: keyof V, x: string) => setV(p => ({ ...p, [k]: x }))
   const toggle = (arr: string[], x: string, put: (a: string[]) => void) => put(arr.includes(x) ? arr.filter(y => y !== x) : [...arr, x])
 
   // Restore the active draft (never overwrites something already typed).
   useEffect(() => {
-    try {
-      const active = loadActiveDraft<DraftData>(DRAFT_NAMES.agentSignup)
-      setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
-      if (active && active.data) {
-        const dd = active.data
-        const nextV: V = { ...EMPTY, ...(dd.v && typeof dd.v === 'object' ? dd.v : {}) }
-        setV(prev => {
-          const next: V = { ...nextV }
-          for (const k of Object.keys(next) as (keyof V)[]) if ((prev[k] ?? '').trim() !== '') next[k] = prev[k]
-          return next
-        })
-        const nextStates = Array.isArray(dd.states) ? dd.states : []
-        const nextLines = Array.isArray(dd.lines) ? dd.lines : []
-        if (nextStates.length) setStates(prev => prev.length ? prev : nextStates)
-        if (nextLines.length) setLines(prev => prev.length ? prev : nextLines)
-        restoredRef.current = { v: nextV, states: nextStates, lines: nextLines }
-        restoredPending.current = true
-        setSavedAt(active.updated)
-      } else setSavedAt(null)
-    } catch { /* storage unavailable: still works */ }
-    loaded.current = true
+    let alive = true
+    void (async () => {
+      // Decide this tab's identity FIRST (a duplicated tab must fork before anything loads; never blocks the form).
+      try { await resolveTabIdentity(DRAFT_NAMES.agentSignup) } catch { /* never break a form */ }
+      if (!alive) return
+      try {
+        const active = loadActiveDraft<DraftData>(DRAFT_NAMES.agentSignup)
+        setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
+        if (active && active.data) {
+          const dd = active.data
+          const nextV: V = { ...EMPTY, ...(dd.v && typeof dd.v === 'object' ? dd.v : {}) }
+          setV(prev => {
+            const next: V = { ...nextV }
+            for (const k of Object.keys(next) as (keyof V)[]) if ((prev[k] ?? '').trim() !== '') next[k] = prev[k]
+            return next
+          })
+          const nextStates = Array.isArray(dd.states) ? dd.states : []
+          const nextLines = Array.isArray(dd.lines) ? dd.lines : []
+          if (nextStates.length) setStates(prev => prev.length ? prev : nextStates)
+          if (nextLines.length) setLines(prev => prev.length ? prev : nextLines)
+          restoredRef.current = { v: nextV, states: nextStates, lines: nextLines }
+          restoredPending.current = true
+          editedSinceRestore.current = false // a fresh restore resets the latch
+          setSavedAt(active.updated)
+        } else setSavedAt(null)
+      } catch { /* storage unavailable: still works */ }
+      loaded.current = true
+    })()
+    return () => { alive = false }
   }, [])
   useEffect(() => {
     if (!loaded.current) return
     // FIX B: no save and no clear until the restored answers are in the form (the mount pass with an empty form
     // deleted the saved draft on every load and re-created it under a new id, killing the other tab's pin).
     if (restoredPending.current) { restoredPending.current = false; return }
-    // Still exactly the restored draft (nothing typed on this tab yet): save nothing and clear nothing.
+    // Still exactly the restored draft and nothing on this tab has EVER differed from it: save nothing and clear
+    // nothing. Once the form has differed, the latch is set: every later change saves, including a change BACK to
+    // the restored value (round-2 FAIL 2).
     const r = restoredRef.current
-    if (r && sameFlat(v, r.v) && sameArr(states, r.states) && sameArr(lines, r.lines)) return
+    if (r && !editedSinceRestore.current) {
+      if (sameFlat(v, r.v) && sameArr(states, r.states) && sameArr(lines, r.lines)) return
+      editedSinceRestore.current = true
+    }
     try {
       const any = Object.values(v).some(x => x.trim() !== '') || states.length > 0 || lines.length > 0
       if (any) {
@@ -107,16 +121,20 @@ export function AgentSignup() {
   const missingKeys = errKeys.filter(k => (v[k] ?? '').trim() === '')
   const invalidKeys = errKeys.filter(k => (v[k] ?? '').trim() !== '')
 
-  const resetState = () => { setV(EMPTY); setStates([]); setLines([]); setTouched(false); setPartialOpen(false); setStatus('idle'); setMessage('') }
+  const resetState = () => { restoredRef.current = null; editedSinceRestore.current = false; setV(EMPTY); setStates([]); setLines([]); setTouched(false); setPartialOpen(false); setStatus('idle'); setMessage('') }
   const continueDraft = (id: string) => {
     try {
       const d = switchToDraft<DraftData>(DRAFT_NAMES.agentSignup, id)
       if (!d) return
       const vv = d.data?.v && typeof d.data.v === 'object' ? d.data.v : {}
       resetState()
-      setV({ ...EMPTY, ...vv })
-      setStates(Array.isArray(d.data?.states) ? d.data!.states! : [])
-      setLines(Array.isArray(d.data?.lines) ? d.data!.lines! : [])
+      const nv = { ...EMPTY, ...vv }
+      const nst = Array.isArray(d.data?.states) ? d.data!.states! : []
+      const nln = Array.isArray(d.data?.lines) ? d.data!.lines! : []
+      setV(nv)
+      setStates(nst)
+      setLines(nln)
+      restoredRef.current = { v: nv, states: nst, lines: nln }; editedSinceRestore.current = false // a fresh restore: the latch resets
       setSavedAt(d.updated); setDrafts(listDraftMetas(DRAFT_NAMES.agentSignup))
     } catch { /* ignore */ }
   }

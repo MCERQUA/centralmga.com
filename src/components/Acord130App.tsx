@@ -22,7 +22,7 @@ import {
 import { PARTIAL_MESSAGE, statusFields, type SubmissionStatus } from '@/lib/partial'
 import {
   DRAFT_NAMES, activeDraftCustomerKey, clearActiveDraft, clearSharedForCustomer, listDraftMetas, loadActiveDraft,
-  saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta, type SharedSnapshot,
+  resolveTabIdentity, saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta, type SharedSnapshot,
 } from '@/lib/draftStore'
 
 const CONNECTED = LEADS_WEBHOOK_URL !== ''
@@ -58,6 +58,7 @@ export function Acord130App() {
   const dirty = useRef(false)   // true once the visitor has typed here: only then are answers written to the cross-app store
   const restoredPending = useRef(false) // a saved draft was restored at load but its answers are not in the form state yet
   const restoredRef = useRef<{ v: Flat; counts: Counts } | null>(null) // exactly what the restore put in the form
+  const editedSinceRestore = useRef(false) // one-way latch: once the form has EVER differed from the restored snapshot, every later change saves (including a change back to the restored value); a fresh restore resets it
   const leftRef = useRef<HTMLElement>(null)
   const [marks, setMarks] = useState<string[]>([])
 
@@ -78,23 +79,31 @@ export function Acord130App() {
     return { ...baseV, ...seed }
   }
   useEffect(() => {
-    try {
-      const active = loadActiveDraft<{ v: Flat; counts: Counts }>(DRAFT_130)
-      setDrafts(listDraftMetas(DRAFT_130))
-      hydrateShared(active?.shared ?? null)
-      if (active && active.data && active.data.v && typeof active.data.v === 'object') {
-        const base = seededFor({ ...active.data.v })
-        const cnt = fixCnt(active.data.counts)
-        // Restoring must never overwrite something the visitor has already typed.
-        const merged: Flat = { ...base }
-        setV(prev => { const m = { ...merged }; for (const [k, x] of Object.entries(prev)) if ((x ?? '').trim() !== '') m[k] = x; return m })
-        setCounts(prev => ({ owners: Math.max(prev.owners, cnt.owners), classes: Math.max(prev.classes, cnt.classes), prior: Math.max(prev.prior, cnt.prior) }))
-        restoredRef.current = { v: merged, counts: cnt }
-        restoredPending.current = true
-        setSavedAt(active.updated)
-      } else setSavedAt(null)
-    } catch { /* storage unavailable: still works, answers just do not carry */ }
-    loaded.current = true
+    let alive = true
+    void (async () => {
+      // Decide this tab's identity FIRST (a duplicated tab must fork before anything loads; never blocks the form).
+      try { await resolveTabIdentity(DRAFT_130) } catch { /* never break a form */ }
+      if (!alive) return
+      try {
+        const active = loadActiveDraft<{ v: Flat; counts: Counts }>(DRAFT_130)
+        setDrafts(listDraftMetas(DRAFT_130))
+        hydrateShared(active?.shared ?? null)
+        if (active && active.data && active.data.v && typeof active.data.v === 'object') {
+          const base = seededFor({ ...active.data.v })
+          const cnt = fixCnt(active.data.counts)
+          // Restoring must never overwrite something the visitor has already typed.
+          const merged: Flat = { ...base }
+          setV(prev => { const m = { ...merged }; for (const [k, x] of Object.entries(prev)) if ((x ?? '').trim() !== '') m[k] = x; return m })
+          setCounts(prev => ({ owners: Math.max(prev.owners, cnt.owners), classes: Math.max(prev.classes, cnt.classes), prior: Math.max(prev.prior, cnt.prior) }))
+          restoredRef.current = { v: merged, counts: cnt }
+          restoredPending.current = true
+          editedSinceRestore.current = false // a fresh restore resets the latch
+          setSavedAt(active.updated)
+        } else setSavedAt(null)
+      } catch { /* storage unavailable: still works, answers just do not carry */ }
+      loaded.current = true
+    })()
+    return () => { alive = false }
   }, [])
   useEffect(() => {
     if (!loaded.current) return
@@ -102,9 +111,14 @@ export function Acord130App() {
     // load effect while the form is still empty; clearing here deleted the saved draft on EVERY load (two-tab defect B:
     // each load removed the draft and re-created it under a new id, killing the other tab's pin).
     if (restoredPending.current) { restoredPending.current = false; return }
-    // Still exactly the restored draft (nothing typed on this tab yet): save nothing and clear nothing.
+    // Still exactly the restored draft and nothing on this tab has EVER differed from it: save nothing and clear nothing.
+    // Once the form has differed (the user typed, dropped a PDF, added a row), the latch is set: every later change
+    // saves, including a change BACK to the restored value (round-2 FAIL 2).
     const r = restoredRef.current
-    if (r && sameFlat(v, r.v) && sameCounts(counts, r.counts)) return
+    if (r && !editedSinceRestore.current) {
+      if (sameFlat(v, r.v) && sameCounts(counts, r.counts)) return
+      editedSinceRestore.current = true
+    }
     try {
       const keep = Object.fromEntries(Object.entries(v).filter(([k, x]) => x !== '' && x !== undefined))
       if (Object.keys(keep).length || counts.owners > 1 || counts.classes > 1 || counts.prior > 1) {
@@ -281,6 +295,7 @@ export function Acord130App() {
     clearActiveDraft(DRAFT_130, { clearShared: true }); if (key) clearSharedForCustomer(key)
     hydrateShared(null); clearShared()
     dirty.current = false
+    restoredRef.current = null; editedSinceRestore.current = false // nothing is restored any more
     setV({}); setCounts({ owners: 1, classes: 1, prior: 1 }); setTouched({}); setStatus('idle'); setMessage(''); setMarks([]); setPartialOpen(false)
     setSavedAt(null); setDrafts(listDraftMetas(DRAFT_130))
   }
@@ -293,6 +308,7 @@ export function Acord130App() {
       const base = seededFor({ ...(d.data?.v ?? {}) })
       const cnt = fixCnt(d.data?.counts)
       dirty.current = false
+      restoredRef.current = { v: base, counts: cnt }; editedSinceRestore.current = false // a fresh restore: the latch resets
       setV(base); setCounts(cnt); setTouched({}); setMarks([]); setPartialOpen(false); setStatus('idle'); setMessage('')
       setSavedAt(d.updated); setDrafts(listDraftMetas(DRAFT_130))
     } catch { /* ignore */ }
@@ -302,6 +318,7 @@ export function Acord130App() {
       startNewDraft(DRAFT_130)
       hydrateShared(null); clearShared()
       dirty.current = false
+      restoredRef.current = null; editedSinceRestore.current = false // nothing is restored any more
       setV({}); setCounts({ owners: 1, classes: 1, prior: 1 }); setTouched({}); setMarks([]); setPartialOpen(false); setStatus('idle'); setMessage('')
       setSavedAt(null); setDrafts(listDraftMetas(DRAFT_130))
     } catch { /* ignore */ }

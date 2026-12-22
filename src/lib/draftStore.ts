@@ -221,6 +221,137 @@ function resolveActiveId(group: string, store: GroupStore): string {
   return readTabId(group) || store.activeId
 }
 
+// ----------------------------------------------------------------- duplicate-tab liveness (host mail 008, round 2)
+// The per-tab id lives in sessionStorage, which is COPY-ON-DUPLICATE: a duplicated tab is indistinguishable from a
+// reload by storage alone, so the copy pinned the SOURCE's id and both tabs wrote one record. A live document now
+// holds a Web Lock per (group, tab id): a tab that loads and finds its id HELD concludes DUPLICATE (mints its own
+// id, still OPENS with the draft it copied, saves to its own record); a plain reload releases the lock when the
+// old document dies, so the reloaded tab sees FREE and keeps its id (a copy of a DEAD tab also sees FREE and
+// adopts, as it should). Where Web Locks are unavailable, the same question is decided by a localStorage
+// heartbeat hint (tab id + timestamp, refreshed every LIVE_BEAT_MS, stamped closed on pagehide).
+const LIVE_PREFIX = 'cmga-draft-v3-tablive:'
+const LIVE_BEAT_MS = 3000
+const LIVE_STALE_MS = 9000 // no beat for this long = no live writer document
+const LIVE_CLOSE_TTL_MS = 30000 // a close stamp this fresh means the previous holder just left (reload / closed tab)
+type LockManagerLike = { request: (name: string, opts: { ifAvailable: boolean }, cb: (lock: unknown) => Promise<void> | void) => Promise<void> }
+type LiveHint = { id: string; ts: number; closedTs?: number }
+const heldTabLocks = new Set<string>() // lock names THIS document holds: its own ids are never "another live document"
+const liveBeats = new Map<string, ReturnType<typeof setInterval>>() // one heartbeat per group per document
+let liveListenersBound = false
+function lockManager(): LockManagerLike | null {
+  try {
+    const n = typeof navigator !== 'undefined' ? (navigator as unknown as { locks?: LockManagerLike | null }).locks : undefined
+    return n && typeof n.request === 'function' ? n : null
+  } catch { return null }
+}
+function lockNameOf(group: string, id: string): string { return `cmga-draft-v3-tablock:${group}:${id}` }
+function readLiveHint(group: string): LiveHint | null {
+  const ls = storageOf('local')
+  if (!ls) return null
+  try {
+    const h = JSON.parse(ls.getItem(LIVE_PREFIX + group) || 'null') as LiveHint | null
+    return h && typeof h.id === 'string' && typeof h.ts === 'number' ? h : null
+  } catch { return null }
+}
+function writeLiveHint(group: string, id: string): void {
+  const ls = storageOf('local')
+  if (!ls || !id) return
+  try { ls.setItem(LIVE_PREFIX + group, JSON.stringify({ id, ts: Date.now() } satisfies LiveHint)) } catch { /* storage full: the hint is best-effort */ }
+}
+function bindLiveListeners(): void {
+  if (liveListenersBound || typeof window === 'undefined') return
+  liveListenersBound = true
+  window.addEventListener('pagehide', () => {
+    for (const group of Array.from(liveBeats.keys())) {
+      const id = readTabId(group)
+      const h = readLiveHint(group)
+      const ls = storageOf('local')
+      if (id && h && h.id === id && ls) {
+        try { ls.setItem(LIVE_PREFIX + group, JSON.stringify({ id, ts: h.ts, closedTs: Date.now() } satisfies LiveHint)) } catch { /* ignore */ }
+      }
+    }
+  })
+  window.addEventListener('pageshow', (e) => {
+    // bfcache restore: the document was frozen and its locks were released - re-arm heartbeat and locks.
+    if (!(e as PageTransitionEvent).persisted) return
+    for (const group of Array.from(liveBeats.keys())) { const id = readTabId(group); if (id) ensureLive(group, id) }
+  })
+}
+/** Hold THIS document's claim on (group, id): the Web Lock when available, and always the heartbeat hint. Fire-and-forget. */
+function ensureLive(group: string, id: string): void {
+  if (typeof window === 'undefined' || !id) return
+  bindLiveListeners()
+  const name = lockNameOf(group, id)
+  const locks = lockManager()
+  if (locks && !heldTabLocks.has(name)) {
+    try {
+      void locks.request(name, { ifAvailable: true }, (lock) => {
+        if (!lock) return // held elsewhere; the verdict path already handled that case
+        heldTabLocks.add(name)
+        return new Promise<void>(() => { /* hold until this document dies */ })
+      }).catch(() => { /* lock API misbehaving: the hint still covers future loads */ })
+    } catch { /* ignore */ }
+  }
+  writeLiveHint(group, id)
+  if (!liveBeats.has(group)) liveBeats.set(group, setInterval(() => { const cur = readTabId(group); if (cur) writeLiveHint(group, cur) }, LIVE_BEAT_MS))
+}
+/** TRUE when ANOTHER live document is still running this tab id (the source of a duplicated tab); FALSE on a
+ *  plain reload (this tab's own previous document released it) or when the previous holder is gone. Never throws. */
+async function idClaimedByOtherDocument(group: string, id: string): Promise<boolean> {
+  const name = lockNameOf(group, id)
+  if (heldTabLocks.has(name)) return false // our own id from an earlier load in THIS document
+  const locks = lockManager()
+  if (locks) {
+    return new Promise<boolean>((resolve) => {
+      let done = false
+      const finish = (v: boolean) => { if (!done) { done = true; resolve(v) } }
+      try {
+        locks.request(name, { ifAvailable: true }, (lock) => {
+          if (!lock) { finish(true); return } // HELD elsewhere: another live document still runs this id
+          heldTabLocks.add(name) // FREE: a reload or a copy of a dead tab - we hold it from here on
+          finish(false)
+          return new Promise<void>(() => { /* hold until this document dies */ })
+        }).catch(() => finish(false)) // fail open (adopt): never break a load on a lock error
+      } catch { finish(false) }
+    })
+  }
+  // Fallback: localStorage heartbeat hint (Web Locks unavailable: older Safari and friends).
+  const h = readLiveHint(group)
+  if (!h || h.id !== id) return false
+  const now = Date.now()
+  if (typeof h.closedTs === 'number' && now - h.closedTs >= -60000 && now - h.closedTs <= LIVE_CLOSE_TTL_MS) return false // the previous holder left: reload or a closed tab
+  if (now - h.ts > LIVE_STALE_MS || now - h.ts < -60000) return false // no fresh heartbeat: no live writer
+  return true // a fresh heartbeat with no close stamp: a live document still runs this id
+}
+// The copied record's id this tab forked from, per group (consumed by the next loadActiveDraft of that group).
+const duplicateSeeds = new Map<string, string>()
+/**
+ * Decide THIS tab's identity for a form group BEFORE loadActiveDraft runs (the draft components call it at load).
+ * A brand-new tab (no sessionStorage pin) returns immediately: loadActiveDraft's adopt/mint decides as before.
+ * A copied pin whose id is still claimed by a live document (a DUPLICATED tab) mints its own id and remembers the
+ * copied record, so the copy still OPENS with the draft it copied while saving to its own record. A copied pin
+ * nobody claims (a plain reload, or a copy of a dead tab) keeps the id. Never throws; on any error it behaves as
+ * before the fix (worst case: the pre-round-2 behavior).
+ */
+export async function resolveTabIdentity(group: string): Promise<void> {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return
+  try { ensureMigrated() } catch { /* never break a form */ }
+  bindLiveListeners()
+  const copied = readTabId(group)
+  if (!copied) return
+  let live = false
+  try { live = await idClaimedByOtherDocument(group, copied) } catch { live = false }
+  if (!live) { ensureLive(group, copied); return } // plain reload (or a copy of a dead tab): keep the id
+  // DUPLICATED TAB: the source document still runs this id. Mint our own; drop the copied pin's FRESH marker
+  // (it described the SOURCE id); remember the copied record so the copy still opens with the copied answers.
+  clearTabFresh(group)
+  const mine = newId()
+  writeTabId(group, mine)
+  markTabFresh(group) // this tab's first save creates its OWN record
+  duplicateSeeds.set(group, copied)
+  ensureLive(group, mine)
+}
+
 // ----------------------------------------------------------------- sensitive part (sessionStorage, per draft)
 function sensKey(group: string, id: string): string { return `${SENS_PREFIX}${group}:${id}` }
 function saveSensitive(group: string, id: string, data: unknown, ts: number): void {
@@ -416,24 +547,42 @@ export function listDraftMetas(group: string): DraftMeta[] {
 /** Load the active draft of a form group for THIS tab (localStorage answers + this tab's sessionStorage sensitive answers merged back).
  *  The tab's draft id is decided ONCE, at load: a draft that already exists is ADOPTED and pinned (a customer who closed
  *  the browser gets the way back to the draft); with nothing to adopt the tab mints its OWN new id and pins it, so its
- *  first save can never land in another tab's draft. A save never adopts store.activeId. */
+ *  first save can never land in another tab's draft. A save never adopts store.activeId. A DUPLICATED tab (resolveTabIdentity
+ *  said "duplicate") still opens with the copied draft's answers but keeps the fresh pin it minted, so its saves go to its
+ *  own record. */
 export function loadActiveDraft<T = unknown>(group: string): LoadedDraft<T> | null {
   ensureMigrated()
+  const seedFrom = duplicateSeeds.get(group)
+  duplicateSeeds.delete(group)
   const store = readGroup(group)
+  if (seedFrom) {
+    // A duplicated tab: open with the draft it copied; saves go to the tab's own fresh-pinned id.
+    const src = store.drafts.find(d => d.id === seedFrom)
+    if (!src) return null // the copied tab had nothing saved yet: start empty, like the source
+    const d = hydrateRecord<T>(group, src)
+    const mine = readTabId(group)
+    return mine ? { ...d, id: mine } : d
+  }
   let id = readTabId(group)
   if (!id) {
     const cand = store.activeId
     if (cand && store.drafts.some(d => d.id === cand)) {
       id = cand
       writeTabId(group, id)
+      ensureLive(group, id)
       clearTabFresh(group)
     } else {
-      writeTabId(group, newId())
+      id = newId()
+      writeTabId(group, id)
+      ensureLive(group, id)
       markTabFresh(group)
       return null
     }
   } else if (store.drafts.some(d => d.id === id)) {
+    ensureLive(group, id) // reload: re-acquire the lock + hint the previous document released
     clearTabFresh(group) // the pinned record exists: this pin is no longer "fresh"
+  } else {
+    ensureLive(group, id) // a fresh pin reloaded before its first save: hold the claim anyway
   }
   const rec = store.drafts.find(d => d.id === id)
   if (!rec) return null
@@ -449,6 +598,7 @@ export function switchToDraft<T = unknown>(group: string, id: string): LoadedDra
   store.activeId = id
   writeGroup(group, store)
   writeTabId(group, id)
+  ensureLive(group, id) // hold this document's claim on the newly pinned id
   clearTabFresh(group)
   return hydrateRecord<T>(group, rec)
 }
@@ -461,6 +611,7 @@ export function startNewDraft(group: string): string {
   store.activeId = id
   writeGroup(group, store)
   writeTabId(group, id)
+  ensureLive(group, id) // hold this document's claim on the newly pinned id
   markTabFresh(group) // no record yet: this tab's first save creates its own draft under this id
   return id
 }
@@ -480,6 +631,7 @@ export function saveActiveDraft(group: string, data: unknown, opts?: { sharedPat
   if (id && !store.drafts.some(d => d.id === id) && !isTabFresh(group)) id = ''
   if (!id) id = storageOf('session') ? newId() : (store.activeId || newId())
   writeTabId(group, id)
+  ensureLive(group, id) // hold this document's claim on the id it saves into (a future duplicate must fork)
   store.activeId = id
   let rec = store.drafts.find(d => d.id === id)
   if (!rec) { rec = { id, updated: 0, title: '', data: null }; store.drafts.push(rec) }

@@ -10,7 +10,7 @@ import { ClearAnswers } from '@/components/ClearAnswers'
 import { DraftBar } from '@/components/DraftBar'
 import {
   DRAFT_NAMES, activeDraftCustomerKey, clearActiveDraft, clearSharedForCustomer, listDraftMetas, loadActiveDraft,
-  saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta,
+  resolveTabIdentity, saveActiveDraft, startNewDraft, switchToDraft, type DraftMeta,
 } from '@/lib/draftStore'
 
 export const POLICY_FORM_NAME = 'policy-upload'
@@ -30,39 +30,53 @@ export function PolicyUpload({ route }: { route: string }) {
   const loaded = useRef(false)
   const restoredPending = useRef(false) // a saved draft was restored at load but its answers are not in the form state yet
   const restoredRef = useRef<PV | null>(null) // exactly what the restore put in the form
+  const editedSinceRestore = useRef(false) // one-way latch: once the box has EVER differed from the restored snapshot, every later change saves (including a change back to the restored value); a fresh restore resets it
   const fileRef = useRef<HTMLInputElement>(null)
   const set = (k: keyof PV, x: string) => setVals(p => ({ ...p, [k]: x }))
 
   // Restore the active draft: fill only fields that are empty (never overwrite something already typed).
   useEffect(() => {
-    try {
-      const active = loadActiveDraft<Partial<PV>>(DRAFT_NAMES.policyUpload)
-      setDrafts(listDraftMetas(DRAFT_NAMES.policyUpload))
-      if (active && active.data && typeof active.data === 'object') {
-        const dd = active.data
-        const nextVals: PV = { ...EMPTY }
-        for (const k of ['name', 'email', 'business_name'] as const) if (nextVals[k].trim() === '' && typeof dd[k] === 'string') nextVals[k] = dd[k] as string
-        setVals(prev => {
-          const next = { ...prev }
-          for (const k of ['name', 'email', 'business_name'] as const) if (next[k].trim() === '' && typeof dd[k] === 'string') next[k] = dd[k] as string
-          return next
-        })
-        if ((['name', 'email', 'business_name'] as const).some(k => ((dd[k] as string | undefined) ?? '').trim() !== '')) setRestored(true)
-        restoredRef.current = nextVals
-        restoredPending.current = true
-        setSavedAt(active.updated)
-      } else setSavedAt(null)
-    } catch { /* storage unavailable: still works */ }
-    loaded.current = true
+    let alive = true
+    void (async () => {
+      // Decide this tab's identity FIRST (a duplicated tab must fork before anything loads; never blocks the box).
+      try { await resolveTabIdentity(DRAFT_NAMES.policyUpload) } catch { /* never break a form */ }
+      if (!alive) return
+      try {
+        const active = loadActiveDraft<Partial<PV>>(DRAFT_NAMES.policyUpload)
+        setDrafts(listDraftMetas(DRAFT_NAMES.policyUpload))
+        if (active && active.data && typeof active.data === 'object') {
+          const dd = active.data
+          const nextVals: PV = { ...EMPTY }
+          for (const k of ['name', 'email', 'business_name'] as const) if (nextVals[k].trim() === '' && typeof dd[k] === 'string') nextVals[k] = dd[k] as string
+          setVals(prev => {
+            const next = { ...prev }
+            for (const k of ['name', 'email', 'business_name'] as const) if (next[k].trim() === '' && typeof dd[k] === 'string') next[k] = dd[k] as string
+            return next
+          })
+          if ((['name', 'email', 'business_name'] as const).some(k => ((dd[k] as string | undefined) ?? '').trim() !== '')) setRestored(true)
+          restoredRef.current = nextVals
+          restoredPending.current = true
+          editedSinceRestore.current = false // a fresh restore resets the latch
+          setSavedAt(active.updated)
+        } else setSavedAt(null)
+      } catch { /* storage unavailable: still works */ }
+      loaded.current = true
+    })()
+    return () => { alive = false }
   }, [])
   useEffect(() => {
     if (!loaded.current) return
     // FIX B: no save and no clear until the restored answers are in the form (the mount pass with an empty form
     // deleted the saved policy draft on every load and re-created it under a new id, killing the other tab's pin).
     if (restoredPending.current) { restoredPending.current = false; return }
-    // Still exactly the restored draft (nothing typed on this tab yet): save nothing and clear nothing.
+    // Still exactly the restored draft and nothing on this box has EVER differed from it: save nothing and clear
+    // nothing. Once the box has differed, the latch is set: every later change saves, including a change BACK to
+    // the restored value (round-2 FAIL 2).
     const r = restoredRef.current
-    if (r && samePV(vals, r)) return
+    if (r && !editedSinceRestore.current) {
+      if (samePV(vals, r)) return
+      editedSinceRestore.current = true
+    }
     try {
       if (anyFilled(vals)) {
         const res = saveActiveDraft(DRAFT_NAMES.policyUpload, { name: vals.name, email: vals.email, business_name: vals.business_name })
@@ -82,6 +96,7 @@ export function PolicyUpload({ route }: { route: string }) {
       const next: PV = { name: typeof dd.name === 'string' ? dd.name : '', email: typeof dd.email === 'string' ? dd.email : '', business_name: typeof dd.business_name === 'string' ? dd.business_name : '' }
       // A browser cannot keep a chosen file: ask for it again whenever restored answers are loaded.
       clearFileBox()
+      restoredRef.current = next; editedSinceRestore.current = false // a fresh restore: the latch resets
       setVals(next)
       setRestored(anyFilled(next))
       setSavedAt(d.updated); setDrafts(listDraftMetas(DRAFT_NAMES.policyUpload))
@@ -90,14 +105,14 @@ export function PolicyUpload({ route }: { route: string }) {
   const startNew = () => {
     try {
       startNewDraft(DRAFT_NAMES.policyUpload)
-      clearFileBox(); setVals(EMPTY); setRestored(false); setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.policyUpload))
+      clearFileBox(); restoredRef.current = null; editedSinceRestore.current = false; setVals(EMPTY); setRestored(false); setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.policyUpload))
     } catch { /* ignore */ }
   }
   const clearAll = () => {
     try {
       const key = activeDraftCustomerKey(DRAFT_NAMES.policyUpload)
       clearActiveDraft(DRAFT_NAMES.policyUpload, { clearShared: true }); if (key) clearSharedForCustomer(key)
-      clearFileBox(); setVals(EMPTY); setRestored(false); setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.policyUpload))
+      clearFileBox(); restoredRef.current = null; editedSinceRestore.current = false; setVals(EMPTY); setRestored(false); setSavedAt(null); setDrafts(listDraftMetas(DRAFT_NAMES.policyUpload))
     } catch { /* ignore */ }
   }
 
