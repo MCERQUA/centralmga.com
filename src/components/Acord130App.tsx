@@ -238,7 +238,7 @@ export function Acord130App() {
       <fieldset key={n} className="q-yn" onBlur={() => touch(n)}>
         <legend className="q-legend">{q}<span aria-hidden className="req"> *</span></legend>
         <div className="q-yn-row">
-          {['Yes', 'No'].map(a => <label key={a} className="q-opt"><input type="radio" name={n} value={a} checked={v[n] === a} onChange={() => { set(n, a); touch(n) }} /> {a}</label>)}
+          {['Yes', 'No'].map(a => <label key={a} className="q-opt"><input type="radio" name={n} id={a === 'Yes' ? `f-${n}` : undefined} value={a} checked={v[n] === a} onChange={() => { set(n, a); touch(n) }} /> {a}</label>)}
         </div>
         {E(n)}
         {v[n] === 'Yes' && (
@@ -279,6 +279,17 @@ export function Acord130App() {
     } catch { setStatus('bad'); setMessage('Something went wrong. Please call us or try again.') } finally { setBusy(false) }
   }
 
+  // A refused Send brings the first refused answer into view below the sticky top bar and focuses it.
+  const revealAnswer = (name: string) => {
+    const el = document.getElementById(`f-${name}`)
+    if (!el) return
+    el.focus({ preventScroll: true })
+    const bar = document.querySelector('.topbar')
+    const barH = bar instanceof HTMLElement ? bar.offsetHeight : 0
+    const r = el.getBoundingClientRect()
+    window.scrollTo({ top: Math.max(0, window.scrollY + r.top - barH - 12), behavior: 'smooth' })
+  }
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     const all = Object.fromEntries(errKeys.map(k => [k, true]))
@@ -286,13 +297,14 @@ export function Acord130App() {
     if (!anyContactTyped) { setTouched(t => ({ ...t, ...all, phone: true, email: true, inspectionContactPhone: true, inspectionContactEmail: true })); setPartialOpen(false); setStatus('bad'); setMessage('Please add a phone number or an email so we can reach you.'); return }
     if (invalidKeys.length) {
       setTouched(t => ({ ...t, ...all })); setPartialOpen(false); setStatus('bad'); setMessage(`Please correct the ${invalidKeys.length} highlighted answer${invalidKeys.length === 1 ? '' : 's'}.`)
-      const first = invalidKeys[0]; document.getElementById(`f-${first}`)?.focus?.()
+      const first = invalidKeys[0]; revealAnswer(first)
       return
     }
     if (!CONNECTED) { setStatus('bad'); setMessage('Not connected: your answers are complete and valid, but this build has no leads endpoint, so nothing was sent.'); return }
     if (missingKeys.length) {
       // Do not block and do not send yet: say how many answers are missing and offer the two choices.
       setTouched(t => ({ ...t, ...all })); setStatus('idle'); setMessage(''); setPartialOpen(true)
+      revealAnswer(missingKeys[0])
       return
     }
     await send130('complete')
